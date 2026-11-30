@@ -21,7 +21,7 @@ pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def discreet_controller(**changes):
-    settings = Settings(discreet=True, **changes)
+    settings = Settings(discreet=True, show_mirror=True, mirror_onboarded=True, **changes)
     instance = app_with(settings)
     instance.discreet_cue = Mock()
     instance.tray = Mock()
@@ -177,6 +177,7 @@ def test_switching_discreet_clears_visible_surfaces_and_restores_previous_mirror
     local_app, monkeypatch
 ):
     build, _path, _started = local_app
+    config.save(Settings(show_mirror=True, mirror_onboarded=True), _path)
     instance = build()
     stop = Mock()
     monkeypatch.setattr(actions, "stop_alert_sound", stop)

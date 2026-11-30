@@ -70,7 +70,7 @@ from desk_sentry.ui.controls import (
     Stepper,
     Switch,
 )
-from desk_sentry.ui.discreet import ScreenCatalog, ScreenMap, same_screen
+from desk_sentry.ui.discreet import ScreenCatalog, ScreenInfo, ScreenMap, same_screen
 from desk_sentry.ui.mirror_view import MirrorView
 from desk_sentry.ui.people import PeopleEditor
 
@@ -153,10 +153,11 @@ def _divider() -> QFrame:
 def _setting_row(
     label: str,
     widget: QWidget,
-    hint: str | None = None,
+    hint: str | QLabel | None = None,
     *,
     dependent: bool = False,
     stacked: bool = False,
+    notice: QLabel | None = None,
 ) -> QWidget:
     if label and not widget.accessibleName():
         widget.setAccessibleName(label)
@@ -184,7 +185,9 @@ def _setting_row(
     title.setObjectName("settingTitle")
     copy.addWidget(title)
     if hint:
-        copy.addWidget(_hint(hint))
+        copy.addWidget(hint if isinstance(hint, QLabel) else _hint(hint))
+    if notice is not None:
+        copy.addWidget(notice)
     if stacked:
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
@@ -411,7 +414,49 @@ class _MainMirrorView(MirrorView):
         self._resume_rect = QRectF()
 
 
+def resolve_mirror_screen(
+    reference: dict[str, str] | None, entries: list[ScreenInfo]
+) -> ScreenInfo | None:
+    """Match one physical monitor without guessing between indistinguishable outputs."""
+    if reference is None:
+        return None
+    name = reference["name"]
+    has_model_info = bool(reference["model"].strip() or reference["manufacturer"].strip())
+    if not (reference["serial"].strip() or has_model_info or name.strip()):
+        return None
+    exact = [entry for entry in entries if same_screen(reference, entry.reference)]
+
+    # A different known serial is a different display, even if the models match.
+    candidates = exact or [
+        entry
+        for entry in entries
+        if (not reference["serial"] or not entry.reference["serial"])
+        and (
+            not has_model_info
+            or (
+                entry.reference["model"] == reference["model"]
+                and entry.reference["manufacturer"] == reference["manufacturer"]
+            )
+        )
+    ]
+    named = [entry for entry in candidates if name.strip() and entry.reference["name"] == name]
+    if len(named) == 1:
+        return named[0]
+    if not exact:
+        # Never identify a monitor by elimination: a lone same-model survivor may be the
+        # unplugged display's twin, and live video must fall back to the primary instead.
+        return None
+
+    # A lone serial match may be the other twin left behind after an unplug.
+    geometry = reference["geometry"]
+    positioned = [
+        entry for entry in (named or exact) if geometry and entry.reference["geometry"] == geometry
+    ]
+    return positioned[0] if len(positioned) == 1 else None
+
+
 class MainWindow(QMainWindow):
+    mirror_screen_changed = Signal()
     _camera_list_ready = Signal(int, object)
 
     def __init__(
@@ -444,6 +489,7 @@ class MainWindow(QMainWindow):
         if screen_catalog is None:
             self.screen_catalog.setParent(self)
         self.on_preview_cue: Callable[[bool], None] | None = None
+        self.on_preview_mirror: Callable[[], None] | None = None
         self.on_people_changed: Callable[[], None] | None = None
         self.on_check_updates: Callable[[], None] | None = None
         self.on_open_update: Callable[[], None] | None = None
@@ -636,6 +682,47 @@ class MainWindow(QMainWindow):
         form.setContentsMargins(padding, padding, padding, padding)
         form.setSpacing(0)
         s = self._settings
+
+        self.mirror_onboarding_card = _SettingsCard()
+        onboarding_content = QWidget()
+        onboarding_layout = QVBoxLayout(onboarding_content)
+        onboarding_layout.setContentsMargins(
+            theme.D["row_h_padding"],
+            theme.D["row_v_padding"],
+            theme.D["row_h_padding"],
+            theme.D["row_v_padding"],
+        )
+        onboarding_layout.setSpacing(theme.D["space_8"])
+        onboarding_title = QLabel("要開啟後照鏡嗎？")
+        onboarding_title.setObjectName("settingTitle")
+        onboarding_layout.addWidget(onboarding_title)
+        onboarding_copy = _hint(
+            "有人從身後靠近時，會在螢幕角落彈出一個小視窗，顯示鏡頭即時畫面。旁人也看得到這個畫面。"
+        )
+        onboarding_layout.addWidget(onboarding_copy)
+        onboarding_actions = QHBoxLayout()
+        onboarding_actions.setContentsMargins(0, 0, 0, 0)
+        onboarding_actions.setSpacing(theme.D["space_8"])
+        self.mirror_onboarding_preview_button = QPushButton("預覽")
+        self.mirror_onboarding_preview_button.setObjectName("secondaryButton")
+        self.mirror_onboarding_preview_button.clicked.connect(self._preview_mirror)
+        onboarding_actions.addWidget(self.mirror_onboarding_preview_button)
+        self.mirror_onboarding_decline_button = QPushButton("先不要")
+        self.mirror_onboarding_decline_button.setObjectName("secondaryButton")
+        self.mirror_onboarding_decline_button.clicked.connect(
+            lambda: self._complete_mirror_onboarding(False)
+        )
+        onboarding_actions.addWidget(self.mirror_onboarding_decline_button)
+        self.mirror_onboarding_enable_button = QPushButton("開啟")
+        self.mirror_onboarding_enable_button.setObjectName("primary")
+        self.mirror_onboarding_enable_button.clicked.connect(
+            lambda: self._complete_mirror_onboarding(True)
+        )
+        onboarding_actions.addWidget(self.mirror_onboarding_enable_button)
+        onboarding_layout.addLayout(onboarding_actions)
+        self.mirror_onboarding_card.add_row(onboarding_content)
+        self.mirror_onboarding_card.hide()
+        form.addWidget(self.mirror_onboarding_card)
 
         # Testers found one long list of ~35 settings overwhelming. Everyday
         # choices stay on top; everything else waits behind 「進階設定」.
@@ -889,15 +976,51 @@ class MainWindow(QMainWindow):
         self.show_mirror = Switch()
         self.show_mirror.setChecked(s.show_mirror)
         self.show_mirror.toggled.connect(self._show_mirror_changed)
-        self.show_mirror_row = alerts.add_row(
-            _setting_row("彈出後照鏡", self.show_mirror, "低調模式開啟中")
+        self.show_mirror_caption = _hint(
+            "有人從身後靠近時，在所選螢幕的角落顯示鏡頭畫面；旁人也看得到。"
         )
-        self.show_mirror_notice = _required_hint(self.show_mirror_row)
+        self.show_mirror_caption.setStyleSheet(
+            f"font-size: {theme.FONT_SIZES['caption']}px; color: {theme.TEXT_3};"
+        )
+        self.show_mirror_notice = _hint("低調模式開啟中")
+        self.show_mirror_row = alerts.add_row(
+            _setting_row(
+                "彈出後照鏡",
+                self.show_mirror,
+                self.show_mirror_caption,
+                notice=self.show_mirror_notice,
+            )
+        )
+        self.mirror_screen_combo = DropDown()
+        self.mirror_screen_combo.setFixedHeight(theme.D["control_height"])
+        self.mirror_screen_combo.setMinimumWidth(theme.D["dropdown_width"])
+        self.mirror_screen_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.mirror_screen_combo.setLabelDrawingMode(QComboBox.LabelDrawingMode.UseDelegate)
+        self.mirror_screen_row = alerts.add_row(
+            _setting_row("螢幕", self.mirror_screen_combo, dependent=True)
+        )
+        self._refresh_mirror_screen_ui()
+        self.screen_catalog.changed.connect(self._refresh_mirror_screen_ui)
+        self.mirror_screen_combo.currentIndexChanged.connect(
+            lambda _: self._update(mirror_screen=self.mirror_screen_combo.currentData())
+        )
         self.corner_combo = _combo(_CORNERS, s.mirror_corner)
+        self.corner_combo.setAccessibleName("位置")
         self.corner_combo.currentIndexChanged.connect(
             lambda _: self._update(mirror_corner=str(self.corner_combo.currentData()))
         )
-        self.corner_row = alerts.add_row(_setting_row("位置", self.corner_combo, dependent=True))
+        corner_controls = QWidget()
+        corner_controls_layout = QHBoxLayout(corner_controls)
+        corner_controls_layout.setContentsMargins(0, 0, 0, 0)
+        corner_controls_layout.setSpacing(theme.D["space_8"])
+        corner_controls_layout.addWidget(self.corner_combo)
+        self.mirror_preview_button = QPushButton("預覽")
+        self.mirror_preview_button.setObjectName("secondaryButton")
+        self.mirror_preview_button.setFixedHeight(theme.D["control_height"])
+        self.mirror_preview_button.clicked.connect(self._preview_mirror)
+        corner_controls_layout.addWidget(self.mirror_preview_button)
+        self.corner_row = alerts.add_row(_setting_row("位置", corner_controls, dependent=True))
+        self._set_dependency(self.mirror_screen_row, s.show_mirror)
         self._set_dependency(self.corner_row, s.show_mirror)
         self.edge_flash = Switch()
         self.edge_flash.setChecked(s.edge_flash)
@@ -1272,7 +1395,17 @@ class MainWindow(QMainWindow):
         form.addWidget(footer)
         scroll.setWidget(content)
         self._wheel_guard = SettingsWheelGuard(content, scroll)
-        QWidget.setTabOrder(content, self.sensitivity.buttons[0])
+        # The onboarding card is visually first; Qt skips its buttons once it is hidden.
+        QWidget.setTabOrder(content, self.mirror_onboarding_preview_button)
+        QWidget.setTabOrder(
+            self.mirror_onboarding_preview_button, self.mirror_onboarding_decline_button
+        )
+        QWidget.setTabOrder(
+            self.mirror_onboarding_decline_button, self.mirror_onboarding_enable_button
+        )
+        QWidget.setTabOrder(self.mirror_onboarding_enable_button, self.sensitivity.buttons[0])
+        QWidget.setTabOrder(self.mirror_screen_combo, self.corner_combo)
+        QWidget.setTabOrder(self.corner_combo, self.mirror_preview_button)
         wrapper = QVBoxLayout(panel)
         wrapper.setContentsMargins(0, 0, 0, 0)
         wrapper.setSpacing(0)
@@ -1413,6 +1546,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
         self._settings_content.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._sync_mirror_onboarding_visibility()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API
         if event.key() == Qt.Key.Key_Escape and self._drawer_open:
@@ -1433,12 +1567,20 @@ class MainWindow(QMainWindow):
             if key
             in ("discreet_cue", "discreet_corner", "discreet_screen_mode", "discreet_screens")
         )
+        previous_screen = self._settings.mirror_screen
         self._settings = replace(self._settings, **changes).normalized()  # type: ignore[arg-type]
+        if "show_mirror" in changes:
+            self.show_mirror.setChecked(self._settings.show_mirror)
+        if "mirror_screen" in changes:
+            self._refresh_mirror_screen_ui()
         self._sync_discreet_ui()
+        self._sync_mirror_onboarding_visibility()
         self._sync_away_guard_ui()
         if hasattr(self, "update_status_label"):
             self.refresh_update_status()
         self._on_settings(self._settings)
+        if self._settings.mirror_screen != previous_screen:
+            self.mirror_screen_changed.emit()
         if preview and self._settings.discreet and self.on_preview_cue is not None:
             self.on_preview_cue(False)
 
@@ -1736,6 +1878,34 @@ class MainWindow(QMainWindow):
                 self.offline_screen_layout.addWidget(chip)
         self.offline_screens.setVisible(s.discreet_screen_mode == "selected" and bool(missing))
 
+    def _refresh_mirror_screen_ui(self) -> None:
+        selected = self._settings.mirror_screen
+        combo = self.mirror_screen_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("主螢幕", None)
+        selected_index = 0
+        entries = self.screen_catalog.entries()
+        target = resolve_mirror_screen(selected, entries)
+        for entry in entries:
+            ref = entry.reference
+            identity = f"{ref['manufacturer']} {ref['model']}".strip()
+            resolution = f"{entry.bounds.width()}×{entry.bounds.height()}"
+            label = " · ".join(filter(None, (f"螢幕 {entry.number}", identity, resolution)))
+            if entry.primary:
+                label += "（主要）"
+            combo.addItem(label, entry.reference)
+            if entry is target:
+                selected_index = combo.count() - 1
+        if selected is not None and selected_index == 0:
+            combo.addItem("螢幕已中斷連線（暫用主螢幕）", selected)
+            selected_index = combo.count() - 1
+            combo.setItemData(selected_index, QColor(theme.TEXT_3), Qt.ItemDataRole.ForegroundRole)
+        combo.setCurrentIndex(selected_index)
+        combo.view().setMinimumWidth(combo.sizeHint().width())
+        combo.setToolTip(combo.currentText())
+        combo.blockSignals(False)
+
     def _discreet_changed(self, enabled: bool) -> None:
         self._update(discreet=bool(enabled))
 
@@ -1769,7 +1939,9 @@ class MainWindow(QMainWindow):
         for row, notice in self.discreet_disabled_rows:
             self._set_dependency(row, not discreet)
             notice.setVisible(discreet)
-        self._set_dependency(self.corner_row, not discreet and self.show_mirror.isChecked())
+        mirror_enabled = not discreet and self.show_mirror.isChecked()
+        self._set_dependency(self.mirror_screen_row, mirror_enabled)
+        self._set_dependency(self.corner_row, mirror_enabled)
         self.leave_discreet_button.setVisible(discreet)
         self.compact_button.setEnabled(not discreet)
         self.compact_button.setToolTip("低調模式開啟中" if discreet else "小鏡子模式")
@@ -1785,6 +1957,18 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
         self.setWindowTitle("Desk Sentry 後照鏡")
         self._toolbar_title.setVisible(True)
+
+    def _sync_mirror_onboarding_visibility(self) -> None:
+        self.mirror_onboarding_card.setVisible(
+            self.isVisible() and not self._settings.discreet and not self._settings.mirror_onboarded
+        )
+
+    def _preview_mirror(self) -> None:
+        if self.on_preview_mirror is not None:
+            self.on_preview_mirror()
+
+    def _complete_mirror_onboarding(self, enabled: bool) -> None:
+        self._update(show_mirror=enabled, mirror_onboarded=True)
 
     def _set_advanced_visible(self, visible: bool) -> None:
         self.advanced_box.setVisible(visible)
@@ -1847,8 +2031,8 @@ class MainWindow(QMainWindow):
         self._update(sensitivity=value)
 
     def _show_mirror_changed(self, enabled: bool) -> None:
-        self._set_dependency(self.corner_row, enabled and not self._settings.discreet)
-        self._update(show_mirror=bool(enabled))
+        if enabled != self._settings.show_mirror:
+            self._update(show_mirror=enabled, mirror_onboarded=True)
 
     def _diagnostics_changed(self, enabled: bool) -> None:
         self._set_dependency(self.open_diagnostics_row, enabled)

@@ -17,9 +17,10 @@ from datetime import datetime
 from functools import cache
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QScreen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
@@ -41,9 +42,9 @@ from desk_sentry.ui import theme
 from desk_sentry.ui.curtain import CurtainGroup
 from desk_sentry.ui.discreet import DiscreetCue
 from desk_sentry.ui.history import AlertHistory, HistoryItem, HistoryWindow, thumbnail_image
-from desk_sentry.ui.main_window import MainWindow
+from desk_sentry.ui.main_window import MainWindow, resolve_mirror_screen
 from desk_sentry.ui.mini_mirror import MiniMirror
-from desk_sentry.ui.overlays import EdgeFlashGroup, MirrorPopup
+from desk_sentry.ui.overlays import POPUP_ALERT_STATUSES, EdgeFlashGroup, MirrorPopup
 from desk_sentry.ui.people import LabelDialog
 from desk_sentry.ui.visits import VisitWindow, visits_summary
 from desk_sentry.update_check import (
@@ -68,6 +69,8 @@ _NEW_SETTINGS_OUTSIDE_DIAGNOSTICS = frozenset(
     {
         "away_action",
         "away_minutes",
+        "mirror_onboarded",
+        "mirror_screen",
         "away_guard",
         "away_guard_save",
         "away_guard_keep_days",
@@ -318,7 +321,9 @@ class DeskSentryApp:
                     settings.update_latest_version, settings.update_release_url
                 )
         self.window.on_people_changed = self._people_changed
-        self.popup = MirrorPopup()
+        self.popup = MirrorPopup(screen_provider=self._mirror_screen)
+        self.window.mirror_screen_changed.connect(self.popup.realign_if_visible)
+        self.discreet_cue.catalog.changed.connect(self.popup.realign_if_visible)
         self.mini = MiniMirror()
         self._curtain_mini_was_visible = False
         self.curtain = CurtainGroup(mirror=self.mini, on_hidden=self._curtain_hidden)
@@ -384,6 +389,8 @@ class DeskSentryApp:
             self._log_stats_error(error)
         self.window.on_open_diagnostics = self.open_diagnostics
         self.popup.on_dismissed = lambda: self._log("popup_dismissed")
+        self.popup.on_disabled = self._disable_popup
+        self.window.on_preview_mirror = self._preview_mirror
 
         self.tray = QSystemTrayIcon(theme.app_icon(), app)
         menu = QMenu()
@@ -985,7 +992,8 @@ class DeskSentryApp:
         if mini_shown:
             self.mini.armed = settings.armed
             self.mini.set_snapshot(snap)
-        if not settings.discreet and settings.show_mirror and not mini_shown:
+        preview_frame = self.popup.previewing and snap.status not in POPUP_ALERT_STATUSES
+        if not settings.discreet and not mini_shown and (settings.show_mirror or preview_frame):
             self.popup.update_snapshot(snap)
         elif self.popup.isVisible():
             self.popup.hide()
@@ -1371,14 +1379,39 @@ class DeskSentryApp:
             self._hint_shown = True
             self._notify(
                 "Desk Sentry 仍在背景監看",
-                "有人從身後靠近時會彈出後照鏡。右鍵系統匣圖示可暫停或結束。",
+                (
+                    "有人從身後靠近時會彈出後照鏡。右鍵系統匣圖示可暫停或結束。"
+                    if self.window.settings.show_mirror
+                    else "Desk Sentry 仍在背景監看。右鍵系統匣圖示可暫停或結束。"
+                ),
                 theme.app_icon(),
                 4000,
             )
 
+    def _mirror_screen(self) -> QScreen | None:
+        reference = self.window.settings.mirror_screen
+        if reference is None:
+            return None  # MirrorPopup follows the current primary screen.
+        entries = self.discreet_cue.catalog.entries()
+        target = resolve_mirror_screen(reference, entries)
+        if target is None:
+            target = next((entry for entry in entries if entry.primary), None)
+        return cast(QScreen, target.screen) if target is not None else None
+
+    def _preview_mirror(self) -> None:
+        if not self.window.settings.discreet:
+            self.popup.preview(self._latest_snapshot)
+
+    def _disable_popup(self) -> None:
+        self.window.update_settings(show_mirror=False)
+        self._log("popup_disabled")
+        self._notify("已關閉後照鏡", "可在 設定 › 提醒 重新開啟。", theme.app_icon(), 4000)
+
     def _apply_popup(self, settings: Settings) -> None:
         self.popup.corner = settings.mirror_corner
         self.popup.mirror_width = settings.mirror_width
+        if settings.mirror_onboarded and not settings.show_mirror and self.popup.previewing:
+            self.popup.hide()
 
     def show_window(self) -> None:
         self.window.show()
