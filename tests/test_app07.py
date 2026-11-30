@@ -35,7 +35,7 @@ def test_immediate_alert_presentation_but_short_alert_never_runs_action(monkeypa
     execute, sound = Mock(), Mock()
     monkeypatch.setattr(actions, "run_action", execute)
     monkeypatch.setattr(actions, "play_alert_sound", sound)
-    controller = app_with(Settings(action="lock"))
+    controller = app_with(Settings(action="lock", show_mirror=True, mirror_onboarded=True))
     controller._on_snapshot(alert(alert_started=True))
     controller.popup.update_snapshot.assert_called_once()
     controller.flash.flash.assert_called_once()

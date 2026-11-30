@@ -118,7 +118,7 @@ def test_hidden_mirror_and_live_motion_preference_stop_animation(
 def test_segment_switch_and_stepper_report_settings_values(qtbot: QtBot) -> None:
     reports: list[Settings] = []
     window = MainWindow(
-        Settings(),
+        Settings(show_mirror=True, mirror_onboarded=True),
         reports.append,
         list_cameras=lambda: [CameraInfo(0, "Built in"), CameraInfo(1, "USB")],
     )

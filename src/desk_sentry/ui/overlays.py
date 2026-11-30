@@ -13,7 +13,9 @@ from PySide6.QtCore import (
     QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
+    QRect,
     QRectF,
+    QSize,
     Qt,
     QTimer,
 )
@@ -26,9 +28,10 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QPen,
+    QResizeEvent,
     QScreen,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLayout, QPushButton, QVBoxLayout, QWidget
 
 from desk_sentry.engine import Snapshot
 from desk_sentry.sentry import Status
@@ -37,6 +40,8 @@ from desk_sentry.ui.controls import IconButton
 from desk_sentry.ui.mirror_view import MirrorView
 
 POPUP_LINGER_MS = 2500
+POPUP_DISMISS_COOLDOWN_S = 90
+POPUP_ALERT_STATUSES = (Status.ALERT, Status.APPROACHING)
 _SHADOW_MARGIN = theme.D["popup_shadow"]
 _OVERLAY_FLAGS = (
     Qt.WindowType.FramelessWindowHint
@@ -49,16 +54,27 @@ _OVERLAY_FLAGS = (
 class MirrorPopup(QWidget):
     """Small always-on-top mirror that appears only while someone is behind you."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        screen_provider: Callable[[], QScreen | None] | None = None,
+    ) -> None:
         super().__init__(None, _OVERLAY_FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("Desk Sentry 後照鏡")
         self.corner = "top-right"
         self.mirror_width = theme.D["popup_width"]
+        self._clock = clock
+        self._screen_provider = screen_provider
 
         self._dot = QLabel()
         self._dot.setFixedWidth(theme.D["dot"])
+        self._source_label = QLabel("Desk Sentry ·")
+        self._source_label.setStyleSheet(
+            f"color: {theme.TEXT_3}; font-size: {theme.FONT_SIZES['caption']}px;"
+        )
         self._title = QLabel()
         self._time_label = QLabel("剛剛")
         self._time_label.setStyleSheet(
@@ -67,7 +83,19 @@ class MirrorPopup(QWidget):
         self._close_button = IconButton("close", "關閉提醒", size=theme.D["space_24"])
         self._close_button.clicked.connect(self._dismiss_now)
         self._close_button.hide()
+        self._disable_button = QPushButton("不再彈出")
+        self._disable_button.setObjectName("textButton")
+        self._disable_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._disable_button.setStyleSheet(
+            f"QPushButton#textButton {{ min-height: 0; color: {theme.TEXT_2};"
+            f" font-size: {theme.FONT_SIZES['caption']}px; }}"
+        )
+        self._disable_button.clicked.connect(self._disable)
+        self._disable_button.hide()
         self._view = MirrorView(radius=theme.D["mini_view_radius"], compact=True, pickable=False)
+        view_size_policy = self._view.sizePolicy()
+        view_size_policy.setRetainSizeWhenHidden(True)
+        self._view.setSizePolicy(view_size_policy)
         self._view.setMinimumSize(
             theme.D["popup_mirror_min_width"], theme.D["popup_mirror_min_height"]
         )
@@ -75,14 +103,19 @@ class MirrorPopup(QWidget):
         header_widget = QWidget()
         header_widget.setFixedHeight(theme.D["popup_title_height"])
         top = QHBoxLayout(header_widget)
+        self._header_layout = top
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(theme.SPACE_8)
+        top.setSpacing(theme.SPACE_4)
         top.addWidget(self._dot)
+        top.addWidget(self._source_label)
         top.addWidget(self._title)
         top.addStretch(1)
         top.addWidget(self._time_label)
+        top.addWidget(self._disable_button)
         top.addWidget(self._close_button)
         layout = QVBoxLayout(self)
+        # Let the screen cap the header's minimum width when the hover buttons appear.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         inset = _SHADOW_MARGIN + theme.D["popup_card_padding"]
         layout.setContentsMargins(inset, inset, inset, inset)
         layout.setSpacing(theme.D["popup_content_gap"])
@@ -93,7 +126,10 @@ class MirrorPopup(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._start_exit)
         self._dismissed = False
+        self._dismissed_until = 0.0
+        self.previewing = False
         self.on_dismissed: Callable[[], None] | None = None
+        self.on_disabled: Callable[[], None] | None = None
         self._enter_animation: QParallelAnimationGroup | None = None
         self._exit_animation = QPropertyAnimation(self, b"windowOpacity", self)
         self._exit_animation.setDuration(theme.MOTION["fade_out"])
@@ -140,40 +176,77 @@ class MirrorPopup(QWidget):
         event.accept()
 
     def _dismiss_now(self) -> None:
+        if self.previewing:
+            self._close_preview()
+            return
         self._dismissed = True
+        self._dismissed_until = self._clock() + POPUP_DISMISS_COOLDOWN_S
         self._hide_timer.stop()
         self._stop_animations()
         self.hide()
         if self.on_dismissed is not None:
             self.on_dismissed()
 
+    def _disable(self) -> None:
+        self._hide_timer.stop()
+        self._stop_animations()
+        self.hide()
+        if self.on_disabled is not None:
+            self.on_disabled()
+
+    def _close_preview(self) -> None:
+        self._hide_timer.stop()
+        self._stop_animations()
+        self.previewing = False
+        self.hide()
+
+    def _sync_header_actions(self, hovering: bool) -> None:
+        self._time_label.setVisible(not hovering and not self.previewing)
+        self._disable_button.setVisible(hovering and not self.previewing)
+        self._close_button.setVisible(hovering)
+
+    def _update_preview_frame(self, snap: Snapshot | None) -> None:
+        has_frame = snap is not None and snap.frame is not None
+        self._view.setVisible(has_frame)
+        if has_frame and snap is not None:
+            self._view.set_snapshot(snap)
+
     def enterEvent(self, event: QEnterEvent) -> None:  # noqa: N802 - Qt API
-        self._time_label.hide()
-        self._close_button.show()
+        self._sync_header_actions(True)
+        self._place()
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
-        self._close_button.hide()
-        self._time_label.show()
+        self._sync_header_actions(False)
+        self._place()
         super().leaveEvent(event)
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt API
         self._hide_timer.stop()
         self._stop_animations()
+        self.previewing = False
         super().hideEvent(event)
 
     def update_snapshot(self, snap: Snapshot) -> None:
-        alerting = snap.status in (Status.ALERT, Status.APPROACHING)
-        if snap.alert_started:
+        alerting = snap.status in POPUP_ALERT_STATUSES
+        if self.previewing:
+            if not alerting:
+                self._update_preview_frame(snap)
+                return
+            self._close_preview()
+        if snap.alert_started and self._clock() >= self._dismissed_until:
             self._dismissed = False
         if alerting:
             color = theme.STATUS_COLOR[snap.status]
             title = theme.STATUS_TEXT[snap.status][0]
+            title_changed = self._title.text() != title
             self._dot.setPixmap(theme.dot_pixmap(color))
             self._title.setText(title)
             self._title.setStyleSheet(
                 f"color: {color}; font-weight: 600; font-size: {theme.FONT_SIZES['pill']}px;"
             )
+            self._view.show()
+            self._sync_header_actions(self.underMouse())
             self._hide_timer.stop()
             if not self._dismissed and not self.isVisible():
                 self._place()
@@ -185,31 +258,99 @@ class MirrorPopup(QWidget):
                 self._exit_animation.stop()
                 self.setWindowOpacity(1.0)
                 self.move(self._final_position)
+            elif (
+                title_changed
+                and self.isVisible()
+                and (
+                    self._enter_animation is None
+                    or self._enter_animation.state() is not QAbstractAnimation.State.Running
+                )
+            ):
+                # Escalation (e.g. ALERT -> APPROACHING) can widen the header; refit now.
+                self._place()
         elif self.isVisible() and not self._hide_timer.isActive():
             self._hide_timer.start(POPUP_LINGER_MS)
         if self.isVisible():
             self._view.set_snapshot(snap)
 
-    def _place(self) -> None:
-        screen = QGuiApplication.primaryScreen()
-        if screen is None:
-            return
-        area = screen.availableGeometry()
-        card_width = self.mirror_width
-        width = card_width + 2 * _SHADOW_MARGIN
-        padding = theme.D["popup_card_padding"]
-        mirror_content_width = card_width - 2 * padding
-        card_height = (
-            round(mirror_content_width * 9 / 16)
-            + theme.D["popup_title_height"]
-            + theme.D["popup_content_gap"]
-            + 2 * padding
+    def preview(self, snap: Snapshot | None = None) -> None:
+        """Show a short-lived sample without changing alert dismissal state."""
+
+        self.previewing = True
+        self._dot.setPixmap(theme.dot_pixmap(theme.STATUS_COLOR[Status.PAUSED]))
+        self._title.setText("預覽")
+        self._title.setStyleSheet(
+            f"color: {theme.STATUS_COLOR[Status.PAUSED]}; font-weight: 600;"
+            f" font-size: {theme.FONT_SIZES['pill']}px;"
         )
-        height = card_height + 2 * _SHADOW_MARGIN
-        x = area.x() + area.width() - width if "right" in self.corner else area.x()
-        y = area.y() if "top" in self.corner else area.y() + area.height() - height
-        self.setGeometry(x, y, width, height)
+        self._sync_header_actions(self.underMouse())
+        self._update_preview_frame(snap)
+        self._place()
+        self._show_animated()
+        self._hide_timer.start(POPUP_LINGER_MS)
+
+    def _place(self) -> None:
+        area = self._target_area()
+        self._header_layout.invalidate()
+        self._header_layout.activate()
+        padding = theme.D["popup_card_padding"]
+        inset = 2 * (padding + _SHADOW_MARGIN)
+        chrome_height = inset + theme.D["popup_title_height"] + theme.D["popup_content_gap"]
+        content_width = max(
+            0,
+            self.mirror_width - 2 * padding,
+            self._view.minimumWidth(),
+            self._header_layout.minimumSize().width(),
+        )
+        if area is not None:
+            content_width = min(
+                content_width,
+                max(0, area.width() - inset),
+                max(0, area.height() - chrome_height) * 16 // 9,
+            )
+        size = QSize(
+            content_width + inset,
+            round(content_width * 9 / 16) + chrome_height,
+        )
+        self.setFixedSize(size.boundedTo(area.size()) if area is not None else size)
+        self._align_to_corner(area)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        # Hover actions can widen a narrow card after Qt lays out the header.
+        if self.isVisible() and event.oldSize().isValid():
+            self._stop_running_entry_animation()
+            self._align_to_corner(self._target_area())
+
+    def realign_if_visible(self) -> None:
+        if not self.isVisible():
+            return
+        self._stop_running_entry_animation()
+        self._place()
+
+    def _stop_running_entry_animation(self) -> None:
+        if (
+            self._enter_animation is not None
+            and self._enter_animation.state() is QAbstractAnimation.State.Running
+        ):
+            self._enter_animation.stop()
+            self.setWindowOpacity(1.0)
+
+    def _target_area(self) -> QRect | None:
+        screen = self._screen_provider() if self._screen_provider is not None else None
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return None
+        return screen.availableGeometry()
+
+    def _align_to_corner(self, area: QRect | None) -> None:
+        if area is None:
+            return
+        x = area.right() + 1 - self.width() if "right" in self.corner else area.left()
+        y = area.top() if "top" in self.corner else area.bottom() + 1 - self.height()
         self._final_position = QPoint(x, y)
+        self.move(self._final_position)
 
     def _show_animated(self) -> None:
         self._stop_animations()
@@ -218,8 +359,13 @@ class MirrorPopup(QWidget):
             self.setWindowOpacity(1.0)
             self.move(self._final_position)
             return
-        dx = theme.SPACE_12 if "right" in self.corner else -theme.SPACE_12
-        dy = -theme.SPACE_12 if "top" in self.corner else theme.SPACE_12
+        area = self._target_area()
+        dx = min(theme.SPACE_12, max(0, area.width() - self.width())) if area else 0
+        dy = min(theme.SPACE_12, max(0, area.height() - self.height())) if area else 0
+        if "right" in self.corner:
+            dx = -dx
+        if "bottom" in self.corner:
+            dy = -dy
         self.move(self._final_position + QPoint(dx, dy))
         self.setWindowOpacity(0.0)
         group = QParallelAnimationGroup(self)
