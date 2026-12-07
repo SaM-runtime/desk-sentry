@@ -109,8 +109,8 @@ _DISCREET_CUES = [
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 _AWAY_GUARD_HINT = "你離開座位時，有人靠近或坐到你的位子就拍一張照片"
 _AWAY_GUARD_NEEDS_SEAT = "需要先開啟進階設定「你自己」的「排除坐在鏡頭前的自己」，才能判斷你離座"
-_SEAT_HINT = "  ·  點畫面中的你可重新指定座位"
-_SEAT_HINT_AWAY = "  ·  你就在座位上？點一下畫面中的自己，或等約 30 秒自動修正"
+_SEAT_HINT = "點畫面中的你可重新指定座位"
+_SEAT_HINT_AWAY = "你就在座位上？點一下畫面中的自己，或等約 30 秒自動修正"
 _UNKNOWN_LEVELS = [("high", LEVEL_TEXT[Level.HIGH]), ("medium", LEVEL_TEXT[Level.MEDIUM])]
 _CORNERS = [
     ("top-right", "右上"),
@@ -159,11 +159,17 @@ def _divider() -> QFrame:
 def _setting_row(
     label: str,
     widget: QWidget,
-    hint: str | None = None,
+    hint: str | QLabel | None = None,
     *,
     dependent: bool = False,
     stacked: bool = False,
 ) -> QWidget:
+    """A settings row: title (and hint) on the left, the control on the right.
+
+    ``stacked`` puts the control under the title, for controls that need the
+    row's width. ``hint`` may be a label the caller keeps to change its text.
+    """
+
     if label and not widget.accessibleName():
         widget.setAccessibleName(label)
     row = QWidget()
@@ -178,18 +184,32 @@ def _setting_row(
         theme.D["row_v_padding"],
     )
     outer.setSpacing(theme.D["space_8"])
+    title = QLabel(label)
+    title.setObjectName("settingTitle")
     if dependent:
         marker = QFrame()
         marker.setObjectName("dependentMarker")
         marker.setFixedSize(theme.D["dependent_marker_width"], theme.D["dependent_marker_height"])
-        outer.addWidget(marker, 0, Qt.AlignmentFlag.AlignVCenter)
+        if stacked:
+            # Level with the title line: centred on the whole row it floated
+            # between the title and the control below it.
+            title.ensurePolished()
+            holder = QVBoxLayout()
+            holder.setContentsMargins(0, 0, 0, 0)
+            holder.setSpacing(0)
+            holder.addSpacing(max(0, (title.sizeHint().height() - marker.height()) // 2))
+            holder.addWidget(marker)
+            holder.addStretch(1)
+            outer.addLayout(holder)
+        else:
+            outer.addWidget(marker, 0, Qt.AlignmentFlag.AlignVCenter)
     copy = QVBoxLayout()
     copy.setContentsMargins(0, 0, 0, 0)
     copy.setSpacing(theme.D["space_4"])
-    title = QLabel(label)
-    title.setObjectName("settingTitle")
     copy.addWidget(title)
-    if hint:
+    if isinstance(hint, QLabel):
+        copy.addWidget(hint)
+    elif hint:
         copy.addWidget(_hint(hint))
     if stacked:
         column = QVBoxLayout()
@@ -639,6 +659,8 @@ class MainWindow(QMainWindow):
         self._people_stats = _ElidedLabel("畫面中沒有其他人")
         self._people_stats.setObjectName("peopleStats")
         info_layout.addWidget(self._people_stats)
+        # Space, not a middle dot, separates the count from the hint.
+        info_layout.addSpacing(theme.D["space_16"])
         self._info_hint = _ElidedLabel(_SEAT_HINT)
         self._info_hint.setObjectName("statsHint")
         self._info_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -958,7 +980,11 @@ class MainWindow(QMainWindow):
         self.action = _combo(_ACTIONS, s.action)
         self.action.currentIndexChanged.connect(self._action_changed)
         self.cover_app = DropDown()
-        self.cover_app.setFixedSize(theme.D["dropdown_width"], theme.D["control_height"])
+        # Stacked row, full width: beside a 132 px picker and its refresh button
+        # the hint was squeezed into three lines with a one-character last line.
+        self.cover_app.setFixedHeight(theme.D["control_height"])
+        self.cover_app.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cover_app.setMinimumWidth(theme.D["dropdown_width"])
         self.cover_app.activated.connect(self._cover_app_chosen)
         self.cover_app.currentIndexChanged.connect(self._sync_cover_tooltip)
         self.refresh_cover_apps = IconButton("refresh", "重新整理", size=theme.D["control_height"])
@@ -970,11 +996,13 @@ class MainWindow(QMainWindow):
         cover_layout.addWidget(self.cover_app)
         cover_layout.addWidget(self.refresh_cover_apps)
         self.cover_app_row = evade.add_row(
-            _setting_row("掩護視窗", cover_picker, "先切到此程式，再執行下面的動作")
+            _setting_row("掩護視窗", cover_picker, "先切到此程式，再執行下面的動作", stacked=True)
         )
         evade.add_row(_setting_row("同時執行", self.action, "有人靠近到你身後並停留片刻時自動執行"))
         self.target_app = DropDown()
-        self.target_app.setFixedSize(theme.D["dropdown_width"], theme.D["control_height"])
+        self.target_app.setFixedHeight(theme.D["control_height"])
+        self.target_app.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.target_app.setMinimumWidth(theme.D["dropdown_width"])
         self.target_app.activated.connect(self._target_app_chosen)
         self.refresh_apps = IconButton("refresh", "重新整理", size=theme.D["control_height"])
         self.refresh_apps.clicked.connect(self.reload_apps)
@@ -1088,14 +1116,10 @@ class MainWindow(QMainWindow):
         self.hide_hotkey.setClearButtonEnabled(True)
         self.hide_hotkey.editingFinished.connect(self._hide_hotkey_edited)
         self.hide_hotkey.setAccessibleName("隱藏視窗快捷鍵")
+        # Hints sit under the title, as on every other row, not under the editor
+        # where the narrow right column wrapped them into stubs.
         self.hide_hotkey_hint = _hint("按一下縮小目標程式，再按一下還原")
-        hide_hotkey_block = QWidget()
-        hide_hotkey_layout = QVBoxLayout(hide_hotkey_block)
-        hide_hotkey_layout.setContentsMargins(0, 0, 0, 0)
-        hide_hotkey_layout.setSpacing(theme.D["space_4"])
-        hide_hotkey_layout.addWidget(self.hide_hotkey)
-        hide_hotkey_layout.addWidget(self.hide_hotkey_hint)
-        shortcuts.add_row(_setting_row("隱藏視窗快捷鍵", hide_hotkey_block))
+        shortcuts.add_row(_setting_row("隱藏視窗快捷鍵", self.hide_hotkey, self.hide_hotkey_hint))
         self.hide_hotkey_style = _combo(_HIDE_HOTKEY_STYLES, s.hide_hotkey_style)
         self.hide_hotkey_style.currentIndexChanged.connect(self._hide_hotkey_style_changed)
         shortcuts.add_row(_setting_row("快捷鍵動作", self.hide_hotkey_style))
@@ -1122,15 +1146,9 @@ class MainWindow(QMainWindow):
             mark_editor.editingFinished.connect(lambda kind=kind: self._mark_hotkey_edited(kind))
             hint = _hint(description)
             self._mark_hotkey_hints[kind] = hint
-            block = QWidget()
-            block_layout = QVBoxLayout(block)
-            block_layout.setContentsMargins(0, 0, 0, 0)
-            block_layout.setSpacing(theme.D["space_4"])
-            block_layout.addWidget(mark_editor)
-            block_layout.addWidget(hint)
             title = "誤報標記快捷鍵" if kind == "false_alarm" else "真實標記快捷鍵"
             mark_editor.setAccessibleName(title)
-            shortcuts.add_row(_setting_row(title, block))
+            shortcuts.add_row(_setting_row(title, mark_editor, hint))
         for shortcut_editor in (
             self.hotkey,
             self.hide_hotkey,
@@ -1155,13 +1173,15 @@ class MainWindow(QMainWindow):
         self.diagnostics.setChecked(s.diagnostics)
         self.diagnostics.toggled.connect(self._diagnostics_changed)
         system.add_row(_setting_row("診斷記錄", self.diagnostics, "只記錄框與判定，不存影像"))
-        self.open_diagnostics = QPushButton("開啟記錄資料夾")
+        self.open_diagnostics = QPushButton("開啟")
         self.open_diagnostics.setObjectName("textButton")
+        self.open_diagnostics.setAccessibleName("開啟記錄資料夾")
         self.open_diagnostics.clicked.connect(
             lambda: self.on_open_diagnostics() if self.on_open_diagnostics else None
         )
+        # A titled row: an empty title left a lone marker floating at the left.
         self.open_diagnostics_row = system.add_row(
-            _setting_row("", self.open_diagnostics, dependent=True)
+            _setting_row("記錄資料夾", self.open_diagnostics, dependent=True)
         )
         self._set_dependency(self.open_diagnostics_row, s.diagnostics)
         self.update_check = Switch()
@@ -1776,7 +1796,7 @@ class MainWindow(QMainWindow):
         self.screen_map.configure(
             s.discreet_screen_mode, s.discreet_screens, s.discreet_cue, s.discreet_corner
         )
-        self.screen_selection_hint.setText(f"點選切換 · 已選 {len(selected)}／{len(entries)}")
+        self.screen_selection_hint.setText(f"點選切換，已選 {len(selected)}／{len(entries)}")
         while self.offline_screen_layout.count():
             item = self.offline_screen_layout.takeAt(0)
             widget = item.widget() if item else None
@@ -1896,7 +1916,7 @@ class MainWindow(QMainWindow):
 
     def set_unseen_visits(self, count: int) -> None:
         self._unseen_visits = max(0, int(count))
-        text = f"你不在座位時，有 {self._unseen_visits} 次有人靠近  ·  查看照片"
+        text = f"你不在座位時，有 {self._unseen_visits} 次有人靠近，點此查看照片"
         self.visits_banner.setText(text)
         self.visits_banner.setAccessibleName(text)
         self.visits_banner.setVisible(self._unseen_visits > 0)

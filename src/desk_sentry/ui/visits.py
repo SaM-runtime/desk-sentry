@@ -167,8 +167,12 @@ class _VisitCard(QFrame):
         self.delete_button.setObjectName("textButton")
         self.delete_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_button.setAccessibleName(f"刪除 {visit_caption(visit)}")
+        # Quiet until pointed at: the accent is for state and the primary action,
+        # not a destructive link repeated on every photo.
         self.delete_button.setStyleSheet(
-            f"font-size: {theme.FONT_SIZES['small']}px; padding: 0; min-width: 0;"
+            f"QPushButton {{ color: {theme.TEXT_2}; font-size: {theme.FONT_SIZES['small']}px;"
+            " padding: 0; min-width: 0; }"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
         )
         self.delete_button.clicked.connect(
             lambda: on_delete(visit) if on_delete is not None else None
@@ -187,7 +191,12 @@ class VisitWindow(QWidget):
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle("離座紀錄 - Desk Sentry")
         self.setWindowIcon(theme.app_icon())
-        self.setStyleSheet(f"background: {theme.BG}; color: {theme.TEXT};")
+        # Scoped to the window itself: a selector-less `background:` cascaded into
+        # every child and flattened the buttons (no fill, no disabled look, and
+        # the accent colour of the per-photo 刪除 lost to plain text colour).
+        self.setObjectName("visitWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(f"#visitWindow {{ background: {theme.BG}; }}")
         self._log = log
         self.on_cleared: Callable[[], None] | None = None
 
@@ -221,11 +230,34 @@ class VisitWindow(QWidget):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setWidget(grid_host)
 
-        self.empty = QLabel(
-            "目前沒有紀錄。\n開啟「離座看守」後，你離開座位時有人靠近就會拍下一張照片。"
+        # Same empty state as 最近提醒: what belongs here and what fills it.
+        self.empty = QWidget()
+        empty_layout = QVBoxLayout(self.empty)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.setSpacing(0)
+        # Vertical centring only: the labels take the full width and centre their
+        # own text, so the wrapped hint is not squeezed into a narrow column.
+        empty_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        empty_icon = QLabel()
+        empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_size = theme.D["history_empty_icon"]
+        empty_icon.setPixmap(
+            theme.glyph_icon("mirror", theme.TEXT_3, icon_size).pixmap(icon_size, icon_size)
         )
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet(f"color: {theme.TEXT_2}; font-size: {theme.FONT_SIZES['body']}px;")
+        empty_title = QLabel("目前沒有紀錄")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_title.setStyleSheet(f"font-size: {theme.FONT_SIZES['pill']}px; font-weight: 500;")
+        self.empty_detail = QLabel("開啟「離座看守」後，你離開座位時有人靠近就會拍下一張照片")
+        self.empty_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_detail.setWordWrap(True)
+        self.empty_detail.setStyleSheet(
+            f"color: {theme.TEXT_2}; font-size: {theme.FONT_SIZES['small']}px;"
+        )
+        empty_layout.addWidget(empty_icon)
+        empty_layout.addSpacing(theme.SPACE_12)
+        empty_layout.addWidget(empty_title)
+        empty_layout.addSpacing(theme.SPACE_4)
+        empty_layout.addWidget(self.empty_detail)
 
         layout = QVBoxLayout(self)
         padding = theme.D["space_20"]
@@ -275,8 +307,21 @@ class VisitWindow(QWidget):
             self.on_cleared()
 
     def delete_one(self, visit: Visit) -> None:
-        """Remove a single photo; the rest stay."""
+        """Remove a single photo after confirming; the rest stay.
 
+        A delete cannot be undone (the encrypted file goes too), so it asks
+        first, the same way 全部刪除 does.
+        """
+
+        answer = QMessageBox.question(
+            self,
+            "刪除照片",
+            f"要刪除「{visit_caption(visit)}」這張照片嗎？刪除後無法復原。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         self._log.remove(visit.key)
         self.refresh()
         if self.on_cleared is not None:

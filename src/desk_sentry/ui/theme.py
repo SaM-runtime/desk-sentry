@@ -72,7 +72,9 @@ STAGE = "#0A0D11"
 BORDER_STRONG = "#3A4452"
 DIVIDER = "#222A33"
 TEXT_2 = MUTED
-TEXT_3 = "#5E6875"
+# Tertiary text still has to be read: 4.69:1 on SURFACE and 5.12:1 on BG
+# (#5E6875 was ~3:1, under the 4.5:1 that 12px text needs).
+TEXT_3 = "#7C8693"
 ON_ACCENT = "#06201A"
 ON_STATUS = "#0B0E12"
 ACCENT_HOVER = "#5BE0C4"
@@ -180,7 +182,7 @@ QMainWindow, #root {{ background: {BG}; }}
 QLabel {{ background: transparent; }}
 #panel {{ background: {SURFACE}; border-left: 1px solid {BORDER}; }}
 #title {{ font-size: 15px; font-weight: 600; }}
-#sectionTitle {{ color: {TEXT_3}; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
+#sectionTitle {{ color: {TEXT_2}; font-size: 12px; font-weight: 600; }}
 #settingsCard {{ background: {RAISED}; border: 1px solid {BORDER}; border-radius: 12px; }}
 #statusTitle {{ font-size: 20px; font-weight: 600; }}
 #statusDetail, #stats {{ color: {TEXT_2}; }}
@@ -204,6 +206,9 @@ QPushButton:focus[keyboardFocus="true"] {{ border: 2px solid {ACCENT}; }}
 QPushButton#primary {{ background: {ACCENT}; color: {ON_ACCENT}; font-weight: 600; }}
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#textButton {{ color: {ACCENT}; background: transparent; padding: 0; }}
+QPushButton:disabled {{ background: {RAISED}; color: {TEXT_3}; }}
+QPushButton#primary:disabled {{ background: {RAISED}; color: {TEXT_3}; }}
+QPushButton#textButton:disabled {{ background: transparent; color: {TEXT_3}; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 6px; margin: 0; }}

@@ -10,7 +10,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QMessageBox
 
 from desk_sentry.app import DeskSentryApp
 from desk_sentry.config import Settings
@@ -153,7 +153,20 @@ def _photo(value: int) -> np.ndarray:
     return np.full((90, 120, 3), value, dtype=np.uint8)
 
 
-def test_one_visit_photo_can_be_deleted_without_wiping_the_rest(qtbot, tmp_path) -> None:
+def _answer(monkeypatch, button: QMessageBox.StandardButton) -> list[str]:
+    asked: list[str] = []
+
+    def question(_parent, _title, text, *_args):
+        asked.append(text)
+        return button
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return asked
+
+
+def test_one_visit_photo_can_be_deleted_without_wiping_the_rest(
+    qtbot, tmp_path, monkeypatch
+) -> None:
     log = _log(tmp_path)
     now = time.time()
     first = log.add(1, _photo(40), seated=False, taken_at=now - 60)
@@ -163,14 +176,45 @@ def test_one_visit_photo_can_be_deleted_without_wiping_the_rest(qtbot, tmp_path)
     changed: list[bool] = []
     window.on_cleared = lambda: changed.append(True)
     assert [card.visit.key for card in window.cards] == [second, first]  # newest first
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.Yes)
 
     window.cards[0].delete_button.click()
+
+    assert len(asked) == 1 and "無法復原" in asked[0]
 
     assert [visit.key for visit in log.items()] == [first]
     assert [card.visit.key for card in window.cards] == [first]
     assert [path.stem for path in tmp_path.glob("*.dsv")] == [first]
     assert changed == [True]
     assert log.remove(second) is False  # already gone: harmless
+
+
+def test_declining_the_delete_keeps_the_photo(qtbot, tmp_path, monkeypatch) -> None:
+    log = _log(tmp_path)
+    key = log.add(1, _photo(40), seated=False, taken_at=time.time())
+    window = VisitWindow(log)
+    qtbot.addWidget(window)
+    _answer(monkeypatch, QMessageBox.StandardButton.No)
+
+    window.cards[0].delete_button.click()
+
+    assert [visit.key for visit in log.items()] == [key]
+    assert [path.stem for path in tmp_path.glob("*.dsv")] == [key]
+
+
+def test_empty_visit_log_explains_itself_and_cannot_be_cleared(qtbot, tmp_path) -> None:
+    window = VisitWindow(_log(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+    assert window.empty.isVisible() and not window.clear_button.isEnabled()
+    assert "離座看守" in window.empty_detail.text()
+
+
+def test_visit_window_keeps_the_app_button_styles(qtbot, tmp_path) -> None:
+    window = VisitWindow(_log(tmp_path))
+    qtbot.addWidget(window)
+    # A selector-less rule here would cascade into (and flatten) every button.
+    assert window.styleSheet().lstrip().startswith("#visitWindow")
 
 
 def test_clicking_a_visit_photo_opens_it_larger(qtbot, tmp_path, monkeypatch) -> None:

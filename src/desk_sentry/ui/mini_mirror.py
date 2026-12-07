@@ -105,7 +105,7 @@ class MiniMirror(QWidget):
             border_color=theme.MINI_BORDER,
         )
         self.view.setMinimumSize(*MIN_SIZE)
-        self.view.setToolTip("拖曳移動 · 拖曳邊緣縮放 · 雙擊開啟設定 · 右鍵選單")
+        self.view.setToolTip("拖曳移動，拖曳邊緣縮放\n雙擊開啟設定，右鍵開啟選單")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.view)

@@ -524,9 +524,9 @@ class HistoryWindow(QWidget):
     def _apply_discreet_copy(self) -> None:
         self.setWindowTitle("紀錄" if self._discreet else "Desk Sentry 最近提醒")
         self._note.setText(
-            "縮圖只存在記憶體，關閉程式就清除 · 點一下暫時顯示"
+            "縮圖只存在記憶體，關閉程式就清除。點一下暫時顯示"
             if self._discreet
-            else "縮圖只存在記憶體，關閉程式就清除 · 點縮圖可標記是誰"
+            else "縮圖只存在記憶體，關閉程式就清除。點縮圖可標記是誰"
         )
 
     def _discreet_click_callback(self, item: HistoryItem) -> Callable[[], None]:

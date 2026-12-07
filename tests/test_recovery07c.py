@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QSizePolicy
 
 from desk_sentry import actions
 from desk_sentry.config import Settings
@@ -124,7 +125,10 @@ def test_cover_picker_shows_exe_and_keeps_full_window_title_in_tooltip(qtbot):
     assert picker.currentText() == "notepad.exe"
     assert picker.toolTip() == title
     assert picker.itemData(picker.currentIndex(), Qt.ItemDataRole.ToolTipRole) == title
-    assert picker.width() == theme.D["dropdown_width"]
+    # Full row width since polish round 18 (the hint beside it was squeezed into
+    # three lines); never narrower than the old fixed width.
+    assert picker.minimumWidth() == theme.D["dropdown_width"]
+    assert picker.sizePolicy().horizontalPolicy() is QSizePolicy.Policy.Expanding
     picker.setCurrentIndex(picker.findData("calc.exe"))
     assert picker.currentText() == "calc.exe" and picker.toolTip() == "計算機"
     picker.setCurrentIndex(0)
