@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 
@@ -59,6 +61,42 @@ def test_retry_replaces_a_camera_that_is_waiting_to_reconnect() -> None:
     state = _LoopState()
     engine._step(state)
     assert len(created) == 1 and not stopped
+
+    engine.retry_camera()
+    engine._step(state)
+
+    assert stopped == [created[0]]
+    assert len(created) == 2 and engine._camera is created[1]
+
+
+def test_retry_replaces_a_connected_camera_that_stopped_delivering_frames() -> None:
+    created: list[CameraStub] = []
+    stopped: list[CameraStub] = []
+    shown: list[Status] = []
+
+    class Frozen(CameraStub):
+        def __init__(self, index: int) -> None:
+            super().__init__(index, frame=False)
+            self.connected = True  # a hung driver never reports the loss
+            self.last_frame_at = time.monotonic() - 10.0
+
+        def stop(self) -> None:
+            stopped.append(self)
+
+    def factory(index: int) -> CameraStub:
+        camera = Frozen(index)
+        created.append(camera)
+        return camera
+
+    engine = Engine(
+        Detector(),
+        Settings(exclude_self=False),
+        lambda snapshot: shown.append(snapshot.status),
+        camera_factory=factory,
+    )
+    state = _LoopState()
+    engine._step(state)
+    assert shown[-1] is Status.NO_CAMERA  # the screen that offers 立即重試
 
     engine.retry_camera()
     engine._step(state)

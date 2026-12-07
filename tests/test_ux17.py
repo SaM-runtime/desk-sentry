@@ -40,9 +40,12 @@ def test_toolbar_title_still_elides_when_squeezed(qtbot) -> None:
     window = _window(qtbot)
     window.show()
     title = window._toolbar_title
-    title.setFixedWidth(40)
+    # Relative to the text: the ellipsis glyph and how much of the title fits
+    # depend on the fonts of the host running the tests.
+    title.setFixedWidth(title._text_width() * 2 // 3)
     title._refresh_text()
-    assert title.text().endswith("…") and title.full_text == "Desk Sentry"
+    assert title.text() and len(title.text()) < len(title.full_text)
+    assert title.full_text == "Desk Sentry"
 
 
 @pytest.mark.parametrize("status", [Status.NO_CAMERA, Status.ERROR])

@@ -661,11 +661,15 @@ class Engine:
                 # and start the delays over, as after choosing another camera.
                 self._camera_retry_at = 0.0
                 self._camera_retry_delay = CAMERA_FATAL_RETRY_INITIAL
-            elif not self._camera.connected:
-                # The camera worker is sleeping between its own attempts; a
-                # fresh one tries immediately. A connected camera is left alone.
-                self._close_camera()
-                state.reset()
+            else:
+                self._update_health()
+                if not self._camera.connected or self.health.reason == "no_frame":
+                    # The camera worker is sleeping between its own attempts, or
+                    # its driver stopped delivering frames without reporting the
+                    # loss (both show 找不到攝影機): a fresh one tries immediately.
+                    # A camera that is delivering frames is left alone.
+                    self._close_camera()
+                    state.reset()
 
         if self._camera is None:
             now = time.monotonic()

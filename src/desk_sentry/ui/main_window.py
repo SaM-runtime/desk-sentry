@@ -268,8 +268,11 @@ class _ElidedLabel(QLabel):
         return self._full_text
 
     def setText(self, text: str) -> None:  # noqa: N802 - Qt API
-        self._full_text = text
-        self.updateGeometry()
+        # The people count is set on every frame, mostly unchanged: only a new
+        # text may change the size hint, so only then ask for a new layout.
+        if text != self._full_text:
+            self._full_text = text
+            self.updateGeometry()
         self._refresh_text()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
