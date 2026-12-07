@@ -3,6 +3,12 @@
 Why not the v1 MP-PersonDet: that model is MediaPipe's pose *detector*, which
 uses the face as its anchor. It misses people seen from behind, from the side
 or far away — exactly the people a rear-view warning has to catch.
+
+Why not the Zoo's int8 variants (measured with OpenCV 5.0, 2 threads, 2026-12):
+``_int8.onnx`` runs at ~42 ms instead of ~17 ms (no fused int8 kernels, so the
+quantize/dequantize steps only add work), and ``_int8bq.onnx`` is no faster
+(~17 ms) — it only saves 2.7 MB of file size, declares its weights as graph
+inputs (so the input must be set by name) and would need re-validating.
 """
 
 from __future__ import annotations
