@@ -397,7 +397,7 @@ class SegmentedControl(QWidget):
             color = theme.TEXT if i == self._index else theme.TEXT_2
             button.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {color}; padding: 0;"
-                f" min-height: 0; border-radius: {theme.RADIUS['chip']}px; }}"
+                f" min-height: 0; border: none; border-radius: {theme.RADIUS['chip']}px; }}"
                 "QPushButton:focus[keyboardFocus='true'] {"
                 f" border: {theme.D['focus_width']}px solid {theme.ACCENT}; }}"
             )
@@ -452,7 +452,7 @@ class Stepper(QWidget):
         self.plus = QPushButton("+", self)
         for button in (self.minus, self.plus):
             button.setStyleSheet(
-                f"QPushButton {{ background: transparent; padding: 0; min-height: 0; }}"
+                f"QPushButton {{ background: transparent; padding: 0; min-height: 0; border: none; }}"
                 f"QPushButton:hover {{ background: {theme.RAISED_HOVER}; }}"
                 "QPushButton:focus[keyboardFocus='true'] {"
                 f" border: {theme.D['focus_width']}px solid {theme.ACCENT}; }}"
@@ -508,7 +508,7 @@ class IconButton(QPushButton):
         self.setToolTip(tooltip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
-            f"QPushButton {{ background: transparent; padding: 0; min-height: 0;"
+            f"QPushButton {{ background: transparent; padding: 0; min-height: 0; border: none;"
             f" border-radius: {theme.RADIUS['control']}px; }}"
             f"QPushButton:hover {{ background: {theme.RAISED_HOVER}; }}"
             f"QPushButton:pressed {{ background: {theme.RAISED_PRESSED}; }}"

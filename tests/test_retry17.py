@@ -8,7 +8,13 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 
 from desk_sentry.config import Settings
-from desk_sentry.engine import CAMERA_FATAL_RETRY_INITIAL, Engine, Snapshot, _LoopState
+from desk_sentry.engine import (
+    CAMERA_FATAL_RETRY_INITIAL,
+    CAMERA_OPEN_GRACE,
+    Engine,
+    Snapshot,
+    _LoopState,
+)
 from desk_sentry.sentry import Status
 from desk_sentry.ui.main_window import MainWindow
 from test_engine16 import CameraStub, Detector
@@ -18,6 +24,10 @@ def _engine(factory) -> Engine:
     return Engine(
         Detector(), Settings(exclude_self=False), lambda _snapshot: None, camera_factory=factory
     )
+
+
+def _opened_a_while_ago(engine: Engine) -> None:
+    engine._camera_started_at -= CAMERA_OPEN_GRACE + 1.0
 
 
 def test_retry_reopens_at_once_after_a_fatal_camera_error(monkeypatch) -> None:
@@ -61,6 +71,7 @@ def test_retry_replaces_a_camera_that_is_waiting_to_reconnect() -> None:
     state = _LoopState()
     engine._step(state)
     assert len(created) == 1 and not stopped
+    _opened_a_while_ago(engine)
 
     engine.retry_camera()
     engine._step(state)
@@ -97,6 +108,7 @@ def test_retry_replaces_a_connected_camera_that_stopped_delivering_frames() -> N
     state = _LoopState()
     engine._step(state)
     assert shown[-1] is Status.NO_CAMERA  # the screen that offers 立即重試
+    _opened_a_while_ago(engine)
 
     engine.retry_camera()
     engine._step(state)
@@ -121,11 +133,37 @@ def test_retry_leaves_a_working_camera_alone() -> None:
     engine = _engine(factory)
     state = _LoopState()
     engine._step(state)
+    _opened_a_while_ago(engine)
     engine.retry_camera()
     engine._step(state)
 
     assert len(created) == 1 and not stopped
     assert not engine._retry_requested.is_set()
+
+
+def test_retry_leaves_a_camera_that_is_still_opening_alone() -> None:
+    # A new camera shows 找不到攝影機 within 0.5 s while WinRT is still opening it;
+    # a click then must not throw that open away and start over.
+    created: list[CameraStub] = []
+    stopped: list[CameraStub] = []
+
+    class Stub(CameraStub):
+        def stop(self) -> None:
+            stopped.append(self)
+
+    def factory(index: int) -> CameraStub:
+        camera = Stub(index, frame=False)  # not connected yet
+        created.append(camera)
+        return camera
+
+    engine = _engine(factory)
+    state = _LoopState()
+    engine._step(state)
+    engine.retry_camera()
+    engine._step(state)
+
+    assert len(created) == 1 and not stopped
+    assert not engine._retry_requested.is_set()  # consumed, not queued for later
 
 
 def test_no_camera_screen_offers_retry_and_only_there(qtbot) -> None:

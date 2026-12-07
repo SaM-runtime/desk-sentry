@@ -1,6 +1,9 @@
 """A saved seat zone that no longer matches the user must repair itself."""
 
+import pytest
+
 from desk_sentry.detector import Box, Detection
+from desk_sentry.people import Level
 from desk_sentry.sentry import (
     AWAY_SECONDS,
     RESEAT_SECONDS,
@@ -89,3 +92,39 @@ def test_someone_who_only_just_sat_down_is_not_adopted_yet() -> None:
     results = run(engine, tracker, [(20.0 + i * 0.2, [det(USER)]) for i in range(50)])  # 10 s
     assert results[-1].status is Status.AWAY
     assert policy.self_zone == STALE_ZONE
+
+
+def _run_with(engine, tracker, frames, *, label=None, pending=False):
+    results = []
+    for now, dets in frames:
+        tracks = tracker.update(dets, now)
+        identities = {t.track_id: label for t in tracks} if label is not None else None
+        awaiting = {t.track_id for t in tracks} if pending else None
+        results.append(engine.assess(tracks, now, (W, H), identities=identities, awaiting=awaiting))
+    return results
+
+
+@pytest.mark.parametrize("level", [Level.LOW, Level.HIGH])
+def test_a_recognised_person_at_the_desk_is_never_adopted(level: Level) -> None:
+    # A labelled coworker sitting at the desk while the user is away must keep
+    # being treated as who they are, not become "you" (and never be alerted on).
+    policy = Policy(self_zone=STALE_ZONE)
+    engine, tracker = armed(policy), Tracker()
+    steps = int((RESEAT_SECONDS + 10.0) / 0.2)
+    results = _run_with(
+        engine, tracker, [(i * 0.2, [det(USER)]) for i in range(steps)], label=level
+    )
+    assert results[-1].status is Status.AWAY
+    assert policy.self_zone == STALE_ZONE
+    assert all(r.calibrated_zone is None for r in results)
+
+
+def test_someone_still_being_recognised_is_not_adopted() -> None:
+    policy = Policy(self_zone=STALE_ZONE)
+    engine, tracker = armed(policy), Tracker()
+    steps = int((RESEAT_SECONDS + 5.0) / 0.2)
+    results = _run_with(
+        engine, tracker, [(i * 0.2, [det(USER)]) for i in range(steps)], pending=True
+    )
+    assert policy.self_zone == STALE_ZONE
+    assert all(r.calibrated_zone is None for r in results)

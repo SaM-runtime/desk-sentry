@@ -3,6 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
+from PySide6.QtCore import QPoint
 from pytestqt.qtbot import QtBot
 
 from desk_sentry.config import Settings
@@ -157,10 +158,41 @@ def test_only_the_locked_switch_keeps_the_guard_watching_while_locked() -> None:
         assert app._pause_reason == expected
 
 
-def test_opening_a_group_brings_it_into_view(qtbot: QtBot) -> None:
+def _header_y(window: MainWindow, title: str) -> int:
+    viewport = window._settings_scroll.viewport()
+    return window.settings_groups[title].header.mapTo(viewport, QPoint(0, 0)).y()
+
+
+def test_a_group_taller_than_the_drawer_opens_with_its_header_at_the_top(
+    qtbot: QtBot,
+) -> None:
+    window = _window(qtbot, Settings(), [])
+    # Narrow window at its minimum height: the drawer cannot fit an open 快捷鍵.
+    window.resize(760, 300)
+    qtbot.wait(50)
+    if window._narrow:
+        window.open_drawer()
+        qtbot.wait(400)
+    window._settings_scroll.verticalScrollBar().setValue(0)
+    group = window.settings_groups["快捷鍵"]
+    group.header.click()
+    qtbot.wait(50)
+    assert group.height() > window._settings_scroll.viewport().height()  # the case under test
+    # Not centred (ensureWidgetVisible's choice for tall widgets): header first.
+    qtbot.waitUntil(lambda: 0 <= _header_y(window, "快捷鍵") <= 24, timeout=2000)
+
+
+def test_a_group_that_fits_is_shown_whole(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(), [])
     window.resize(1200, 640)
-    bar = window._settings_scroll.verticalScrollBar()
-    bar.setValue(0)
-    window.settings_groups["監看時段"].header.click()  # the last group, below the fold
-    qtbot.waitUntil(lambda: bar.value() > 0, timeout=2000)
+    qtbot.wait(50)
+    viewport = window._settings_scroll.viewport()
+    window._settings_scroll.verticalScrollBar().setValue(0)
+    group = window.settings_groups["監看時段"]  # the last group, below the fold
+    group.header.click()
+
+    def whole() -> bool:
+        top = _header_y(window, "監看時段")
+        return top >= 0 and top + group.height() <= viewport.height()
+
+    qtbot.waitUntil(whole, timeout=2000)

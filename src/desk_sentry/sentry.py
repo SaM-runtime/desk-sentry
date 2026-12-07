@@ -336,7 +336,7 @@ class AlertEngine:
             self._last_self_seen = now  # grace period right after arming
         away = zone_box is not None and now - self._last_self_seen >= AWAY_SECONDS
         if away:
-            reseated = self._reseated_user(tracks, now, width, height)
+            reseated = self._reseated_user(tracks, now, width, height, identities, awaiting)
             if reseated is not None:
                 # This frame still reports "away"; from the next one the user
                 # matches the new zone, exactly as after the first calibration.
@@ -460,11 +460,27 @@ class AlertEngine:
         return tuple(noticed)
 
     def _reseated_user(
-        self, tracks: list[Track], now: float, width: int, height: int
+        self,
+        tracks: list[Track],
+        now: float,
+        width: int,
+        height: int,
+        identities: Mapping[int, Level],
+        awaiting: set[int],
     ) -> Track | None:
-        """The user sitting where the saved seat zone no longer is (see RESEAT_SECONDS)."""
+        """The user sitting where the saved seat zone no longer is (see RESEAT_SECONDS).
 
-        track = _largest_seated([t for t in tracks if t.last_seen == now], width, height)
+        Someone recognised as a labelled person (or still being recognised) is
+        never adopted: a known coworker sitting at the desk while the user is
+        away would otherwise become "you" and stop being alerted on.
+        """
+
+        candidates = [
+            t
+            for t in tracks
+            if t.last_seen == now and t.track_id not in identities and t.track_id not in awaiting
+        ]
+        track = _largest_seated(candidates, width, height)
         if (
             track is None
             or now - track.first_seen < RESEAT_SECONDS

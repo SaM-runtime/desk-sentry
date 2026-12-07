@@ -28,7 +28,7 @@ from desk_sentry.build_info import get_build_info
 from desk_sentry.config import Settings
 from desk_sentry.detector import Box, PersonDetector
 from desk_sentry.diagnostics import DiagnosticsLog
-from desk_sentry.engine import Engine, Snapshot
+from desk_sentry.engine import Engine, Snapshot, _diagnostic_trace
 from desk_sentry.faces import FaceEmbedder
 from desk_sentry.health import HealthState
 from desk_sentry.hotkey import HIDE_HOTKEY_ID, GlobalHotkey, conflicts
@@ -1497,6 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         _configure_logging()
+        _install_crash_logging()
         instance = DeskSentryApp(
             app,
             args.settings or config.default_path(),
@@ -1514,6 +1515,39 @@ def main(argv: list[str] | None = None) -> int:
             server.close()
     finally:
         mutex.close()
+
+
+def _install_crash_logging() -> None:
+    """Write uncaught exceptions to app.log, from Qt slots and from threads.
+
+    The app runs under pythonw, which has no console: without this an
+    exception in a slot, or one that ends a thread, left no trace at all. The
+    trace is the diagnostics form (no source lines, no absolute paths).
+    """
+
+    logger = logging.getLogger("desk_sentry")
+    previous_hook = sys.excepthook
+    previous_thread_hook = threading.excepthook
+
+    def log_uncaught(kind: str, error: BaseException | None) -> None:
+        if isinstance(error, Exception):
+            logger.error("Uncaught exception in %s:\n%s", kind, _diagnostic_trace(error))
+        elif error is not None:
+            logger.error("Uncaught %s in %s", type(error).__name__, kind)
+
+    def excepthook(exc_type, exc, tb):  # type: ignore[no-untyped-def]
+        log_uncaught("main thread", exc)
+        with contextlib.suppress(Exception):  # pythonw: stderr may be None
+            previous_hook(exc_type, exc, tb)
+
+    def thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        name = args.thread.name if args.thread is not None else "?"
+        log_uncaught(f"thread {name}", args.exc_value)
+        with contextlib.suppress(Exception):
+            previous_thread_hook(args)
+
+    sys.excepthook = excepthook
+    threading.excepthook = thread_excepthook
 
 
 def _configure_logging() -> None:

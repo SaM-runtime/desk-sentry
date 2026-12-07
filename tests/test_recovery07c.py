@@ -21,7 +21,7 @@ from test_app_hide04 import app_with
 @pytest.mark.parametrize("interruption", ["no_camera", "error"])
 @pytest.mark.parametrize("already_executed", [False, True])
 def test_engine_app_recovery_reconfirms_pending_but_never_repeats_executed_action(
-    monkeypatch, interruption, already_executed
+    qapp, monkeypatch, interruption, already_executed
 ):
     now = [0.0]
     monkeypatch.setattr("desk_sentry.engine.time.monotonic", lambda: now[0])

@@ -11,6 +11,7 @@ from threading import Thread
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
@@ -1972,9 +1973,30 @@ class MainWindow(QMainWindow):
     def _settings_group_toggled(self, group: _SettingsGroup, expanded: bool) -> None:
         if expanded:
             # After the layout has grown: bring the opened group into view.
-            QTimer.singleShot(
-                0, self, lambda: self._settings_scroll.ensureWidgetVisible(group, 0, 0)
-            )
+            QTimer.singleShot(0, self, lambda: self._scroll_group_into_view(group))
+
+    def _scroll_group_into_view(self, group: _SettingsGroup) -> None:
+        """Show as much of an opened group as fits, its header first.
+
+        Not ensureWidgetVisible: for a group taller than the viewport (快捷鍵
+        in the narrow drawer) it centres the group and scrolls the header away.
+        """
+
+        # The relayout (and the scroll area's resize of its page) may still be
+        # posted: run it so the positions and the scroll range are current.
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        bar = self._settings_scroll.verticalScrollBar()
+        viewport = self._settings_scroll.viewport().height()
+        top = group.mapTo(self._settings_content, QPoint(0, 0)).y()
+        bottom = top + group.height()
+        margin = theme.D["space_8"]
+        if group.height() + 2 * margin > viewport or top - margin < bar.value():
+            target = top - margin  # header first; the rest scrolls below it
+        elif bottom + margin > bar.value() + viewport:
+            target = bottom + margin - viewport  # just enough to show its end
+        else:
+            return
+        bar.setValue(max(bar.minimum(), min(bar.maximum(), target)))
 
     def _away_guard_changed(self, enabled: bool) -> None:
         self._update(away_guard=bool(enabled))

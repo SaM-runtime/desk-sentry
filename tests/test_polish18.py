@@ -120,3 +120,18 @@ def test_seat_hint_sits_at_the_right_edge(qtbot) -> None:
 
     window = _window(qtbot)
     assert window._info_hint.alignment() & Qt.AlignmentFlag.AlignRight
+
+
+def test_buttons_styled_on_their_own_do_not_pick_up_the_disabled_outline(qtbot) -> None:
+    # The global QPushButton:disabled rule draws a 1 px outline; a button whose own
+    # sheet leaves `border` unset (icon, segment, stepper buttons) would inherit it.
+    from PySide6.QtWidgets import QPushButton
+
+    window = _advanced(qtbot)
+    offenders = []
+    for button in window.findChildren(QPushButton):
+        base = re.search(r"QPushButton\s*\{([^}]*)\}", button.styleSheet())
+        # `border:` itself; `border-radius` does not set the outline.
+        if base is not None and not re.search(r"(?<![-\w])border\s*:", base.group(1)):
+            offenders.append(button.accessibleName() or button.text() or repr(button))
+    assert offenders == []
