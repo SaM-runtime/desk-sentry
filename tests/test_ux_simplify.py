@@ -20,21 +20,47 @@ def _window(qtbot: QtBot, settings: Settings, seen: list[Settings]) -> MainWindo
     return window
 
 
-def test_advanced_settings_start_collapsed_and_expand_on_request(qtbot: QtBot) -> None:
+_GROUPS = [
+    "低調模式",
+    "偵測細節",
+    "你自己",
+    "閃避",
+    "離座時自動動作",
+    "認得的人",
+    "快捷鍵",
+    "系統",
+    "監看時段",
+]
+
+
+def test_advanced_settings_start_folded_and_open_one_group_per_click(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(), [])
     # Everyday choices are on screen without expanding anything.
     for control in (window.sensitivity, window.show_mirror, window.away_guard, window.camera):
         assert control.isVisibleTo(window)
-    # Rarely used ones wait behind 「進階設定」.
+    # Rarely used ones wait in folded groups, whose names and contents stay listed.
     for control in (window.discreet, window.action, window.hide_hotkey, window.schedule_enabled):
         assert not control.isVisibleTo(window)
-    assert window.advanced_toggle.text().endswith("顯示進階設定")
+    assert list(window.settings_groups) == _GROUPS
+    for group in window.settings_groups.values():
+        assert group.header.isVisibleTo(window) and group.summary.text()
+        assert not group.expanded
 
-    window.advanced_toggle.click()
-    assert window.discreet.isVisibleTo(window)
-    assert window.schedule_enabled.isVisibleTo(window)
-    assert window.advanced_toggle.text().endswith("隱藏進階設定")
-    assert not window.advanced_hint.isVisibleTo(window)
+    shortcuts = window.settings_groups["快捷鍵"]
+    shortcuts.header.click()
+    assert shortcuts.expanded and window.hide_hotkey.isVisibleTo(window)
+    assert not window.discreet.isVisibleTo(window)  # only the clicked group opens
+    shortcuts.header.click()
+    assert not shortcuts.expanded and not window.hide_hotkey.isVisibleTo(window)
+
+
+def test_folded_settings_page_is_a_fraction_of_the_open_one(qtbot: QtBot) -> None:
+    window = _window(qtbot, Settings(), [])
+    content = window._settings_content
+    folded = content.sizeHint().height()
+    window.expand_all_settings_groups()
+    opened = content.sizeHint().height()
+    assert folded < opened * 0.6
 
 
 def test_every_privacy_switch_starts_off() -> None:
@@ -129,3 +155,12 @@ def test_only_the_locked_switch_keeps_the_guard_watching_while_locked() -> None:
         app._locked = True
         app._apply_monitoring()
         assert app._pause_reason == expected
+
+
+def test_opening_a_group_brings_it_into_view(qtbot: QtBot) -> None:
+    window = _window(qtbot, Settings(), [])
+    window.resize(1200, 640)
+    bar = window._settings_scroll.verticalScrollBar()
+    bar.setValue(0)
+    window.settings_groups["監看時段"].header.click()  # the last group, below the fold
+    qtbot.waitUntil(lambda: bar.value() > 0, timeout=2000)

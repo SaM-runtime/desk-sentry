@@ -422,6 +422,14 @@ STYLESHEET += f"""
 #stats {{ font-family: {MONO_FAMILY}; font-size: 11px; color: {TEXT_3}; }}
 #rowDivider {{ background: {DIVIDER}; border: none; margin-left: 14px; margin-right: 14px; }}
 #dependentMarker {{ background: {BORDER_STRONG}; border: none; }}
+#settingsGroupBody {{ background: {RAISED_PRESSED}; border: none; }}
+#settingsGroupBody[last="true"] {{ border-bottom-left-radius: 11px;
+ border-bottom-right-radius: 11px; }}
+QPushButton#settingsGroupHeader {{ background: transparent; border: none; border-radius: 8px;
+ padding: 0; min-height: 0; }}
+QPushButton#settingsGroupHeader:hover {{ background: {RAISED_HOVER}; }}
+QPushButton#settingsGroupHeader:pressed {{ background: {RAISED_PRESSED}; }}
+QPushButton#settingsGroupHeader:focus[keyboardFocus="true"] {{ border: 2px solid {ACCENT}; }}
 #drawerScrim {{ background: {SCRIM}; }}
 #privacyFooter {{ background: transparent; }}
 """

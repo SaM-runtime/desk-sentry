@@ -53,7 +53,7 @@ def _advanced(qtbot) -> MainWindow:
     window = _window(qtbot)
     window.resize(1180, 2000)
     window.show()
-    window.advanced_toggle.click()
+    window.expand_all_settings_groups()
     qtbot.wait(50)
     return window
 

@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QPainter,
     QResizeEvent,
     QShowEvent,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -109,6 +110,18 @@ _DISCREET_CUES = [
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 _AWAY_GUARD_HINT = "你離開座位時，有人靠近或坐到你的位子就拍一張照片"
 _AWAY_GUARD_NEEDS_SEAT = "需要先開啟進階設定「你自己」的「排除坐在鏡頭前的自己」，才能判斷你離座"
+# One line per 進階設定 group: what is inside, so the folded list reads as an index.
+_GROUP_SUMMARIES = {
+    "低調模式": "隱藏畫面與提醒，改用不起眼的提示",
+    "偵測細節": "遠處與靜止的人、攝影機模式、開會時",
+    "你自己": "排除坐在鏡頭前的你、重新辨識座位",
+    "閃避": "有人靠近時切到掩護視窗或縮小程式",
+    "離座時自動動作": "離開座位一段時間後自動執行",
+    "認得的人": "沒標記過的人用哪個警戒程度",
+    "快捷鍵": "小鏡子、隱藏視窗與提醒標記",
+    "系統": "鎖定時暫停、診斷記錄、檢查更新",
+    "監看時段": "只在指定的時間與星期監看",
+}
 _SEAT_HINT = "點畫面中的你可重新指定座位"
 _SEAT_HINT_AWAY = "你就在座位上？點一下畫面中的自己，或等約 30 秒自動修正"
 _UNKNOWN_LEVELS = [("high", LEVEL_TEXT[Level.HIGH]), ("medium", LEVEL_TEXT[Level.MEDIUM])]
@@ -237,6 +250,90 @@ class _SettingsCard(QFrame):
             self._content.addWidget(_divider())
         self._content.addWidget(row)
         return row
+
+
+class _GroupHeader(QPushButton):
+    """A button laid out with labels: sized by its layout, not by its (empty) text."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        layout = self.layout()
+        return layout.sizeHint() if layout is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        layout = self.layout()
+        return layout.minimumSize() if layout is not None else super().minimumSizeHint()
+
+
+class _SettingsGroup(QWidget):
+    """One folding group in the 進階設定 list (the Windows 11 settings expander).
+
+    The header names the group and says what is inside; one click opens it.
+    The list around it draws the card, so the body is not a card of its own.
+    """
+
+    def __init__(self, title: str, summary: str, body: _SettingsCard) -> None:
+        super().__init__()
+        self.title = title
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        inset = theme.D["space_4"]
+        holder = QHBoxLayout()
+        holder.setContentsMargins(inset, inset, inset, inset)
+        self.header = _GroupHeader()
+        self.header.setObjectName("settingsGroupHeader")
+        self.header.setCheckable(True)
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header.setAccessibleName(title)
+        self.header.setAccessibleDescription(summary)
+        row = QHBoxLayout(self.header)
+        row.setContentsMargins(
+            theme.D["row_h_padding"] - inset,
+            theme.D["row_v_padding"] - inset,
+            theme.D["row_h_padding"] - inset,
+            theme.D["row_v_padding"] - inset,
+        )
+        row.setSpacing(theme.D["space_8"])
+        copy = QVBoxLayout()
+        copy.setContentsMargins(0, 0, 0, 0)
+        copy.setSpacing(theme.D["space_4"])
+        name = QLabel(title)
+        name.setObjectName("settingTitle")
+        self.summary = QLabel(summary)
+        self.summary.setObjectName("settingHint")
+        self._chevron = QLabel()
+        for label in (name, self.summary, self._chevron):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        copy.addWidget(name)
+        copy.addWidget(self.summary)
+        row.addLayout(copy, 1)
+        row.addWidget(self._chevron, 0, Qt.AlignmentFlag.AlignVCenter)
+        holder.addWidget(self.header)
+        layout.addLayout(holder)
+        self._divider = _divider()
+        layout.addWidget(self._divider)
+        body.setObjectName("settingsGroupBody")
+        self.body = body
+        layout.addWidget(body)
+        self.header.toggled.connect(self.set_expanded)
+        self.set_expanded(False)
+
+    @property
+    def expanded(self) -> bool:
+        return self.header.isChecked()
+
+    def set_expanded(self, expanded: bool) -> None:
+        if self.header.isChecked() != expanded:
+            self.header.blockSignals(True)
+            self.header.setChecked(expanded)
+            self.header.blockSignals(False)
+        self.body.setVisible(expanded)
+        self._divider.setVisible(expanded)
+        size = theme.D["icon"]
+        pixmap = theme.glyph_icon("chevron", theme.TEXT_2, size).pixmap(size, size)
+        if expanded:  # Windows convention: down to open, up to close
+            pixmap = pixmap.transformed(QTransform().rotate(180))
+        self._chevron.setPixmap(pixmap)
 
 
 class _CameraDropDown(DropDown):
@@ -680,6 +777,7 @@ class MainWindow(QMainWindow):
         panel.setObjectName("panel")
         panel.setFixedWidth(theme.D["settings_width"])
         scroll = QScrollArea()
+        self._settings_scroll = scroll
         scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1291,33 +1389,31 @@ class MainWindow(QMainWindow):
             [(title, basic_sections[title]) for title in basic_order if title in basic_sections],
             first=True,
         )
+        # The rest is one folded list: every group's name and what is inside it
+        # stay visible, and one click opens a single group. Opened all at once
+        # behind one 「顯示進階設定」 button they made a page about 3,400 px long.
         form.addSpacing(theme.D["section_gap"])
-        self.advanced_toggle = QPushButton()
-        self.advanced_toggle.setObjectName("advancedToggle")
-        self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setFixedHeight(theme.D["control_height"])
-        self.advanced_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.advanced_toggle.setStyleSheet(
-            f"QPushButton#advancedToggle {{ background: {theme.RAISED}; border: 1px solid"
-            f" {theme.BORDER}; border-radius: {theme.RADIUS['control']}px; color: {theme.TEXT};"
-            " text-align: left; padding: 0 12px; }"
-            f"QPushButton#advancedToggle:hover {{ background: {theme.RAISED_HOVER}; }}"
-            "QPushButton#advancedToggle:focus[keyboardFocus='true'] {"
-            f" border: {theme.D['focus_width']}px solid {theme.ACCENT}; }}"
-        )
-        self.advanced_toggle.toggled.connect(self._set_advanced_visible)
-        form.addWidget(self.advanced_toggle)
-        self.advanced_hint = _hint("低調模式、閃避、快捷鍵、認得的人、監看時段等，平常不需要調整")
-        form.addSpacing(theme.D["space_4"])
-        form.addWidget(self.advanced_hint)
-        self.advanced_box = QWidget()
-        self.advanced_box.setObjectName("advancedSettings")
-        advanced_layout = QVBoxLayout(self.advanced_box)
-        advanced_layout.setContentsMargins(0, 0, 0, 0)
-        advanced_layout.setSpacing(0)
-        place_sections(advanced_layout, advanced_sections, first=False)
-        form.addWidget(self.advanced_box)
-        self._set_advanced_visible(False)
+        form.addWidget(_section("進階設定"))
+        form.addSpacing(theme.D["space_8"])
+        self.advanced_list = QFrame()
+        self.advanced_list.setObjectName("settingsCard")
+        list_layout = QVBoxLayout(self.advanced_list)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(0)
+        self.settings_groups: dict[str, _SettingsGroup] = {}
+        for index, (title, card) in enumerate(advanced_sections):
+            if index:
+                list_layout.addWidget(_divider())
+            group = _SettingsGroup(title, _GROUP_SUMMARIES.get(title, ""), card)
+            group.header.toggled.connect(
+                lambda expanded, group=group: self._settings_group_toggled(group, expanded)
+            )
+            list_layout.addWidget(group)
+            self.settings_groups[title] = group
+        if self.settings_groups:
+            # Its tinted body meets the card's rounded bottom edge: round it too.
+            list(self.settings_groups.values())[-1].body.setProperty("last", True)
+        form.addWidget(self.advanced_list)
 
         form.addStretch(1)
         footer = QWidget()
@@ -1864,15 +1960,21 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Desk Sentry 後照鏡")
         self._toolbar_title.setVisible(True)
 
-    def _set_advanced_visible(self, visible: bool) -> None:
-        self.advanced_box.setVisible(visible)
-        self.advanced_hint.setVisible(not visible)
-        self.advanced_toggle.setText("▾  隱藏進階設定" if visible else "▸  顯示進階設定")
-        self.advanced_toggle.setAccessibleName("進階設定")
-        if self.advanced_toggle.isChecked() != visible:
-            self.advanced_toggle.blockSignals(True)
-            self.advanced_toggle.setChecked(visible)
-            self.advanced_toggle.blockSignals(False)
+    def expand_settings_group(self, title: str, expanded: bool = True) -> None:
+        """Open (or fold) one 進階設定 group by its section title."""
+
+        self.settings_groups[title].set_expanded(expanded)
+
+    def expand_all_settings_groups(self, expanded: bool = True) -> None:
+        for group in self.settings_groups.values():
+            group.set_expanded(expanded)
+
+    def _settings_group_toggled(self, group: _SettingsGroup, expanded: bool) -> None:
+        if expanded:
+            # After the layout has grown: bring the opened group into view.
+            QTimer.singleShot(
+                0, self, lambda: self._settings_scroll.ensureWidgetVisible(group, 0, 0)
+            )
 
     def _away_guard_changed(self, enabled: bool) -> None:
         self._update(away_guard=bool(enabled))

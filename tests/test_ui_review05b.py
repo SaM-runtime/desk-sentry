@@ -13,7 +13,7 @@ def _window(qtbot: QtBot, settings: Settings) -> MainWindow:
     window = MainWindow(settings, lambda _settings: None)
     qtbot.addWidget(window)
     window.show()
-    window.advanced_toggle.setChecked(True)  # these rows live under 進階設定
+    window.expand_all_settings_groups()  # these rows live in folded 進階設定 groups
     return window
 
 
