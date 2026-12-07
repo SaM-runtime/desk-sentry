@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog
 
@@ -17,7 +18,7 @@ from desk_sentry.engine import VISIT_PHOTO_MAX_SIZE, Snapshot
 from desk_sentry.sentry import Status
 from desk_sentry.ui import theme
 from desk_sentry.ui.main_window import MainWindow
-from desk_sentry.ui.visits import PhotoDialog, VisitWindow
+from desk_sentry.ui.visits import PhotoDialog, VisitWindow, enlarged_photo
 from desk_sentry.visits import RETENTION_DAYS, VisitLog
 
 
@@ -188,6 +189,25 @@ def test_clicking_a_visit_photo_opens_it_larger(qtbot, tmp_path, monkeypatch) ->
     assert len(opened) == 1
     shown = opened[0].photo.pixmap()
     assert shown.width() > 120 and shown.width() <= 240  # larger, never beyond 2x
+
+
+@pytest.mark.parametrize(
+    ("ratio", "screen_px", "logical"),
+    [(1.0, 240, 240), (1.25, 240, 192), (2.0, 240, 120)],  # 100 %, 125 %, 200 %
+)
+def test_enlarged_photo_is_at_most_2x_in_screen_pixels(
+    qapp, ratio: float, screen_px: int, logical: float
+) -> None:
+    photo = QPixmap(120, 90)
+    shown = enlarged_photo(photo, ratio, 2000, 2000)
+    # Resampled once to screen pixels; display scaling must not enlarge it again.
+    assert shown.width() == screen_px and shown.devicePixelRatio() == pytest.approx(ratio)
+    assert shown.deviceIndependentSize().width() == pytest.approx(logical)
+
+
+def test_enlarged_photo_fits_a_small_screen(qapp) -> None:
+    shown = enlarged_photo(QPixmap(480, 360), 1.0, 400, 300)
+    assert (shown.width(), shown.height()) == (400, 300)
 
 
 def test_visit_photos_are_large_enough_to_recognise_someone() -> None:

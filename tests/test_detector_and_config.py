@@ -1,11 +1,20 @@
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
 from desk_sentry import config
 from desk_sentry.config import Settings
-from desk_sentry.detector import INPUT_SIZE, Box, PersonDetector, decode, letterbox
+from desk_sentry.detector import (
+    _MEAN,
+    _STD,
+    INPUT_SIZE,
+    Box,
+    PersonDetector,
+    decode,
+    letterbox,
+)
 
 MODEL = Path(__file__).resolve().parents[1] / "models" / "object_detection_nanodet_2022nov.onnx"
 
@@ -14,6 +23,20 @@ def test_letterbox_shape_and_scale() -> None:
     blob, scale = letterbox(np.zeros((720, 1280, 3), dtype=np.uint8))
     assert blob.shape == (1, 3, INPUT_SIZE, INPUT_SIZE)
     assert scale == pytest.approx(INPUT_SIZE / 1280)
+
+
+@pytest.mark.parametrize("shape", [(720, 1280, 3), (480, 360, 3)])
+def test_letterbox_matches_padded_hwc_normalization(shape: tuple[int, int, int]) -> None:
+    frame = np.random.default_rng(1).integers(0, 256, shape, dtype=np.uint8)
+    blob, scale = letterbox(frame)
+    h, w = shape[:2]
+    nh, nw = round(h * scale), round(w * scale)
+    canvas = np.zeros((INPUT_SIZE, INPUT_SIZE, 3), dtype=np.float32)
+    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    canvas[:nh, :nw] = (resized - _MEAN) / _STD
+    expected = canvas.transpose(2, 0, 1)[np.newaxis]
+    np.testing.assert_allclose(blob, expected, rtol=0, atol=1e-6)
+    assert not blob[0, :, nh:, :].any() and not blob[0, :, :, nw:].any()  # padding
 
 
 def test_decode_is_independent_of_output_order() -> None:

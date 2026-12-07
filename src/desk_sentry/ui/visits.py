@@ -75,6 +75,25 @@ class _Photo(QLabel):
         super().mouseReleaseEvent(event)
 
 
+def enlarged_photo(pixmap: QPixmap, ratio: float, max_width: int, max_height: int) -> QPixmap:
+    """``pixmap`` enlarged to fit ``max_width`` x ``max_height`` logical pixels.
+
+    Up to 2x in screen pixels: enough to see a face without inventing detail.
+    Sized in device pixels and tagged with the ratio, so Windows display scaling
+    does not enlarge (and resample) the photo a second time.
+    """
+
+    scale = min(2.0 / ratio, max_width / pixmap.width(), max_height / pixmap.height())
+    shown = pixmap.scaled(
+        max(1, round(pixmap.width() * scale * ratio)),
+        max(1, round(pixmap.height() * scale * ratio)),
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    shown.setDevicePixelRatio(ratio)
+    return shown
+
+
 class PhotoDialog(QDialog):
     """One visit photo as large as it usefully gets; Esc or a click closes it."""
 
@@ -89,17 +108,9 @@ class PhotoDialog(QDialog):
         available = screen.availableGeometry().size() if screen is not None else None
         max_width = int(available.width() * 0.8) if available is not None else 960
         max_height = int(available.height() * 0.8) if available is not None else 720
-        # Up to 2x: enough to see a face without inventing detail.
-        scale = min(2.0, max_width / pixmap.width(), max_height / pixmap.height())
+        ratio = screen.devicePixelRatio() if screen is not None else 1.0
         self.photo = QLabel()
-        self.photo.setPixmap(
-            pixmap.scaled(
-                max(1, round(pixmap.width() * scale)),
-                max(1, round(pixmap.height() * scale)),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+        self.photo.setPixmap(enlarged_photo(pixmap, ratio, max_width, max_height))
         self.photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         caption = QLabel(visit_caption(visit))
         caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
