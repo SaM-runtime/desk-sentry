@@ -5,12 +5,12 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QMessageBox
 from pytestqt.qtbot import QtBot
 
 from desk_sentry import engine as engine_module
 from desk_sentry.away_guard import VisitRequest
 from desk_sentry.detector import Box
+from desk_sentry.ui import visits as visits_ui
 from desk_sentry.ui.visits import VisitWindow, visit_caption, visits_summary
 from desk_sentry.visits import MAX_VISITS, RETENTION_DAYS, Visit, VisitLog
 
@@ -183,17 +183,13 @@ def test_visit_window_shows_photos_and_clears_after_confirmation(
     assert window.summary.text() == "你不在座位時，有 2 次有人靠近"
     assert "加密" in window.note.text()
 
-    monkeypatch.setattr(
-        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.No
-    )
+    monkeypatch.setattr(visits_ui, "confirm_delete", lambda *_args: False)
     window._confirm_clear()
     assert len(log) == 2  # declined: nothing deleted
 
     cleared = []
     window.on_cleared = lambda: cleared.append(True)
-    monkeypatch.setattr(
-        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes
-    )
+    monkeypatch.setattr(visits_ui, "confirm_delete", lambda *_args: True)
     window._confirm_clear()
     assert len(log) == 0 and cleared == [True]
     assert window.cards == [] and not window.empty.isHidden()

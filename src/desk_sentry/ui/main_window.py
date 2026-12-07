@@ -659,10 +659,12 @@ class MainWindow(QMainWindow):
         self._people_stats = _ElidedLabel("畫面中沒有其他人")
         self._people_stats.setObjectName("peopleStats")
         info_layout.addWidget(self._people_stats)
-        # Space, not a middle dot, separates the count from the hint.
-        info_layout.addSpacing(theme.D["space_16"])
+        # Position, not a middle dot, separates them: the count on the left,
+        # the hint at the right edge (their greys are close on purpose: both
+        # have to pass 4.5:1).
         self._info_hint = _ElidedLabel(_SEAT_HINT)
         self._info_hint.setObjectName("statsHint")
+        self._info_hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._info_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         info_layout.addWidget(self._info_hint, 1)
         self._stats = QLabel("—")

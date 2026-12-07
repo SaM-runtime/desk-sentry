@@ -299,7 +299,8 @@ class HistoryWindow(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.addWidget(title)
         header.addSpacing(theme.SPACE_8)
-        header.addWidget(self._count_chip)
+        # Centred, not stretched to the 32 px button row into a tall slab.
+        header.addWidget(self._count_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch(1)
         header.addWidget(self.clear_button)
 

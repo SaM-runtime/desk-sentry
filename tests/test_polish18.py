@@ -91,3 +91,32 @@ def test_log_folder_row_has_a_title(qtbot) -> None:
         if label.objectName() == "settingTitle"
     ]
     assert titles == ["記錄資料夾"]
+
+
+# ------------------------------------------------- finish-review follow-ups
+def test_button_hover_is_a_visible_step_from_rest() -> None:
+    assert theme.BUTTON_HOVER != theme.RAISED_HOVER
+    assert f"QPushButton:hover {{ background: {theme.BUTTON_HOVER}; }}" in theme.STYLESHEET
+
+
+def test_disabled_buttons_keep_a_button_outline_on_any_surface() -> None:
+    rule = re.search(r"QPushButton:disabled \{([^}]*)\}", theme.STYLESHEET)
+    assert rule is not None
+    assert "background: transparent" in rule.group(1) and "border: 1px solid" in rule.group(1)
+
+
+def test_history_count_chip_is_not_stretched_to_the_button_row(qtbot) -> None:
+    from desk_sentry.ui.history import AlertHistory, HistoryWindow
+
+    window = HistoryWindow(AlertHistory())
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(20)
+    assert window._count_chip.height() < window.clear_button.height()
+
+
+def test_seat_hint_sits_at_the_right_edge(qtbot) -> None:
+    from PySide6.QtCore import Qt
+
+    window = _window(qtbot)
+    assert window._info_hint.alignment() & Qt.AlignmentFlag.AlignRight

@@ -75,6 +75,23 @@ class _Photo(QLabel):
         super().mouseReleaseEvent(event)
 
 
+def confirm_delete(parent: QWidget, title: str, text: str) -> bool:
+    """Ask before a delete that cannot be undone. True only for 刪除.
+
+    Own buttons, not QMessageBox.Yes/No: no Qt translator is loaded, so the
+    standard buttons would read "Yes" and "No" under a Chinese question.
+    Enter and Esc both land on 取消.
+    """
+
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+    delete = box.addButton("刪除", QMessageBox.ButtonRole.DestructiveRole)
+    cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is delete
+
+
 def enlarged_photo(pixmap: QPixmap, ratio: float, max_width: int, max_height: int) -> QPixmap:
     """``pixmap`` enlarged to fit ``max_width`` x ``max_height`` logical pixels.
 
@@ -290,14 +307,7 @@ class VisitWindow(QWidget):
         self.clear_button.setEnabled(bool(items))
 
     def _confirm_clear(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "刪除離座紀錄",
-            "要刪除全部照片嗎？刪除後無法復原。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
+        if confirm_delete(self, "刪除離座紀錄", "要刪除全部照片嗎？刪除後無法復原。"):
             self.clear()
 
     def clear(self) -> None:
@@ -313,14 +323,9 @@ class VisitWindow(QWidget):
         first, the same way 全部刪除 does.
         """
 
-        answer = QMessageBox.question(
-            self,
-            "刪除照片",
-            f"要刪除「{visit_caption(visit)}」這張照片嗎？刪除後無法復原。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        if not confirm_delete(
+            self, "刪除照片", f"要刪除「{visit_caption(visit)}」這張照片嗎？刪除後無法復原。"
+        ):
             return
         self._log.remove(visit.key)
         self.refresh()

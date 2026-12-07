@@ -66,6 +66,8 @@ ROLE_TEXT = {
 # Design tokens: DESIGN-SPEC-03 sections 1-7. Geometry for painter glyphs is
 # normalized to an 18px icon canvas; all physical sizing lives here.
 RAISED_HOVER = "#242C37"
+# Buttons rest on RAISED_HOVER, so hovering one needs a step past it.
+BUTTON_HOVER = "#2B3440"
 RAISED_PRESSED = "#1A2028"
 SUNKEN = "#11161C"
 STAGE = "#0A0D11"
@@ -200,15 +202,18 @@ QComboBox QAbstractItemView {{ background: {RAISED}; border: 1px solid {BORDER};
  border-radius: 8px; selection-background-color: {SELECTION}; }}
 QPushButton {{ background: {RAISED_HOVER}; border: none; border-radius: 8px;
  padding: 0px 12px; min-height: 32px; font-weight: 500; }}
-QPushButton:hover {{ background: {RAISED_HOVER}; }}
+QPushButton:hover {{ background: {BUTTON_HOVER}; }}
 QPushButton:pressed {{ background: {RAISED_PRESSED}; }}
 QPushButton:focus[keyboardFocus="true"] {{ border: 2px solid {ACCENT}; }}
 QPushButton#primary {{ background: {ACCENT}; color: {ON_ACCENT}; font-weight: 600; }}
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#textButton {{ color: {ACCENT}; background: transparent; padding: 0; }}
-QPushButton:disabled {{ background: {RAISED}; color: {TEXT_3}; }}
-QPushButton#primary:disabled {{ background: {RAISED}; color: {TEXT_3}; }}
-QPushButton#textButton:disabled {{ background: transparent; color: {TEXT_3}; }}
+QPushButton:disabled {{ background: transparent; border: 1px solid {BORDER_STRONG};
+ color: {TEXT_3}; padding: 0px 11px; min-height: 30px; }}
+QPushButton#primary:disabled {{ background: transparent; border: 1px solid {BORDER_STRONG};
+ color: {TEXT_3}; padding: 0px 11px; min-height: 30px; }}
+QPushButton#textButton:disabled {{ background: transparent; border: none; padding: 0;
+ color: {TEXT_3}; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 6px; margin: 0; }}

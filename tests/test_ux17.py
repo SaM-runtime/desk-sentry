@@ -10,13 +10,14 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from desk_sentry.app import DeskSentryApp
 from desk_sentry.config import Settings
 from desk_sentry.engine import VISIT_PHOTO_MAX_SIZE, Snapshot
 from desk_sentry.sentry import Status
 from desk_sentry.ui import theme
+from desk_sentry.ui import visits as visits_ui
 from desk_sentry.ui.main_window import MainWindow
 from desk_sentry.ui.visits import PhotoDialog, VisitWindow, enlarged_photo
 from desk_sentry.visits import RETENTION_DAYS, VisitLog
@@ -153,15 +154,32 @@ def _photo(value: int) -> np.ndarray:
     return np.full((90, 120, 3), value, dtype=np.uint8)
 
 
-def _answer(monkeypatch, button: QMessageBox.StandardButton) -> list[str]:
+def _answer(monkeypatch, delete: bool) -> list[str]:
     asked: list[str] = []
 
-    def question(_parent, _title, text, *_args):
+    def confirm(_parent, _title, text):
         asked.append(text)
-        return button
+        return delete
 
-    monkeypatch.setattr(QMessageBox, "question", question)
+    monkeypatch.setattr(visits_ui, "confirm_delete", confirm)
     return asked
+
+
+def test_delete_confirmation_speaks_chinese_and_defaults_to_cancel(qtbot, monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_exec(box: QMessageBox) -> int:
+        seen["buttons"] = sorted(button.text() for button in box.buttons())
+        seen["default"] = box.defaultButton().text()
+        seen["escape"] = box.escapeButton().text()
+        next(button for button in box.buttons() if button.text() == "刪除").click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    assert visits_ui.confirm_delete(parent, "刪除照片", "要刪除嗎？") is True
+    assert seen == {"buttons": sorted(["刪除", "取消"]), "default": "取消", "escape": "取消"}
 
 
 def test_one_visit_photo_can_be_deleted_without_wiping_the_rest(
@@ -176,7 +194,7 @@ def test_one_visit_photo_can_be_deleted_without_wiping_the_rest(
     changed: list[bool] = []
     window.on_cleared = lambda: changed.append(True)
     assert [card.visit.key for card in window.cards] == [second, first]  # newest first
-    asked = _answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    asked = _answer(monkeypatch, delete=True)
 
     window.cards[0].delete_button.click()
 
@@ -194,7 +212,7 @@ def test_declining_the_delete_keeps_the_photo(qtbot, tmp_path, monkeypatch) -> N
     key = log.add(1, _photo(40), seated=False, taken_at=time.time())
     window = VisitWindow(log)
     qtbot.addWidget(window)
-    _answer(monkeypatch, QMessageBox.StandardButton.No)
+    _answer(monkeypatch, delete=False)
 
     window.cards[0].delete_button.click()
 
