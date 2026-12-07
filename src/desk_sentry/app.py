@@ -349,6 +349,7 @@ class DeskSentryApp:
         self.visits.on_change = self._visits_changed
         self._visit_window: VisitWindow | None = None
         self.window.on_open_visits = self.open_visits
+        self.window.on_retry_camera = self.retry_camera
         self._escalated = False
         self.hotkey = GlobalHotkey(self.toggle_mini)
         self.hotkey.install(app)
@@ -720,6 +721,16 @@ class DeskSentryApp:
                 )
                 if self.window.settings.discreet:
                     self.discreet_cue.pulse_feedback()
+            elif not getattr(self, "_mark_hint_shown", False):
+                # Pressing the shortcut used to do nothing at all without the
+                # log; say so once instead of leaving the user guessing.
+                self._mark_hint_shown = True
+                self._notify(
+                    "Desk Sentry",
+                    "標記快捷鍵需要先開啟進階設定「系統」的「診斷記錄」才會記下。",
+                    theme.app_icon(),
+                    5000,
+                )
             return
         if not self.window.settings.diagnostics:
             self._notify(
@@ -768,6 +779,11 @@ class DeskSentryApp:
         self._apply_monitoring()
         self.engine.start()
         self._meeting_monitor.start()
+
+    def retry_camera(self) -> None:
+        """「立即重試」 on the no-camera screen: reconnect without the retry delay."""
+
+        self.engine.retry_camera()
 
     def toggle_camera_yield(self) -> None:
         """Keep the camera released until the user explicitly restores it."""

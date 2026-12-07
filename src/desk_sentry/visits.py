@@ -156,6 +156,16 @@ class VisitLog:
         self._changed()
         return key
 
+    def remove(self, key: str) -> bool:
+        """Delete one photo (and its file). False if it is already gone."""
+
+        if key not in self._items:
+            return False
+        del self._items[key]
+        self._delete_file(key)
+        self._changed()
+        return True
+
     def clear(self) -> None:
         self._items.clear()
         self._delete_all_files()

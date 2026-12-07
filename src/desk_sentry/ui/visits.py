@@ -10,8 +10,9 @@ import time
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeyEvent, QPixmap
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -55,14 +56,83 @@ def visits_summary(count: int) -> str:
     return f"你不在座位時，有 {count} 次有人靠近" if count else "你不在座位時沒有人靠近"
 
 
+class _Photo(QLabel):
+    """Thumbnail that opens the full-size photo when clicked."""
+
+    def __init__(self, on_click: Callable[[], None]) -> None:
+        super().__init__()
+        self._on_click = on_click
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("點一下放大")
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt API
+        if event.button() is Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self._on_click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class PhotoDialog(QDialog):
+    """One visit photo as large as it usefully gets; Esc or a click closes it."""
+
+    def __init__(self, visit: Visit, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(visit_caption(visit))
+        self.setStyleSheet(f"QDialog {{ background: {theme.BG}; color: {theme.TEXT}; }}")
+        pixmap = QPixmap.fromImage(thumbnail_image(visit.image))
+        screen = (parent.screen() if parent is not None else None) or (
+            QGuiApplication.primaryScreen()
+        )
+        available = screen.availableGeometry().size() if screen is not None else None
+        max_width = int(available.width() * 0.8) if available is not None else 960
+        max_height = int(available.height() * 0.8) if available is not None else 720
+        # Up to 2x: enough to see a face without inventing detail.
+        scale = min(2.0, max_width / pixmap.width(), max_height / pixmap.height())
+        self.photo = QLabel()
+        self.photo.setPixmap(
+            pixmap.scaled(
+                max(1, round(pixmap.width() * scale)),
+                max(1, round(pixmap.height() * scale)),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        self.photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        caption = QLabel(visit_caption(visit))
+        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        caption.setStyleSheet(f"color: {theme.TEXT_2}; font-size: {theme.FONT_SIZES['small']}px;")
+        layout = QVBoxLayout(self)
+        padding = theme.SPACE_12
+        layout.setContentsMargins(padding, padding, padding, padding)
+        layout.setSpacing(theme.SPACE_8)
+        layout.addWidget(self.photo)
+        layout.addWidget(caption)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt API
+        self.accept()
+        event.accept()
+
+
 class _VisitCard(QFrame):
-    def __init__(self, visit: Visit) -> None:
+    def __init__(
+        self,
+        visit: Visit,
+        *,
+        on_open: Callable[[Visit], None] | None = None,
+        on_delete: Callable[[Visit], None] | None = None,
+    ) -> None:
         super().__init__()
         self.setObjectName("visitCard")
+        self.setFixedWidth(_PHOTO_WIDTH)
+        self.visit = visit
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE_4)
-        self.photo = QLabel()
+        self.photo = _Photo(lambda: on_open(visit) if on_open is not None else None)
+        self.photo.setAccessibleName(f"{visit_caption(visit)}，點一下放大")
         self.photo.setFixedSize(_PHOTO_WIDTH, _PHOTO_HEIGHT)
         self.photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.photo.setStyleSheet(
@@ -81,8 +151,24 @@ class _VisitCard(QFrame):
         self.caption.setStyleSheet(
             f"color: {theme.TEXT_2}; font-size: {theme.FONT_SIZES['small']}px;"
         )
+        # One wrong or embarrassing photo should not force wiping all of them.
+        self.delete_button = QPushButton("刪除")
+        self.delete_button.setObjectName("textButton")
+        self.delete_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_button.setAccessibleName(f"刪除 {visit_caption(visit)}")
+        self.delete_button.setStyleSheet(
+            f"font-size: {theme.FONT_SIZES['small']}px; padding: 0; min-width: 0;"
+        )
+        self.delete_button.clicked.connect(
+            lambda: on_delete(visit) if on_delete is not None else None
+        )
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(theme.SPACE_4)
+        footer.addWidget(self.caption, 1)
+        footer.addWidget(self.delete_button)
         layout.addWidget(self.photo)
-        layout.addWidget(self.caption)
+        layout.addLayout(footer)
 
 
 class VisitWindow(QWidget):
@@ -139,6 +225,7 @@ class VisitWindow(QWidget):
         layout.addWidget(self.empty, 1)
         layout.addWidget(self._scroll, 1)
         self.cards: list[_VisitCard] = []
+        self.photo_dialog: PhotoDialog | None = None
         width = _COLUMNS * _PHOTO_WIDTH + (_COLUMNS - 1) * theme.SPACE_12 + 2 * padding + 24
         self.resize(width, 560)
         self.refresh()
@@ -151,7 +238,7 @@ class VisitWindow(QWidget):
         self.cards = []
         items = self._log.items()
         for index, visit in enumerate(items):
-            card = _VisitCard(visit)
+            card = _VisitCard(visit, on_open=self.show_photo, on_delete=self.delete_one)
             self._grid.addWidget(card, index // _COLUMNS, index % _COLUMNS)
             self.cards.append(card)
         self.summary.setText(visits_summary(len(items)))
@@ -175,6 +262,19 @@ class VisitWindow(QWidget):
         self.refresh()
         if self.on_cleared is not None:
             self.on_cleared()
+
+    def delete_one(self, visit: Visit) -> None:
+        """Remove a single photo; the rest stay."""
+
+        self._log.remove(visit.key)
+        self.refresh()
+        if self.on_cleared is not None:
+            self.on_cleared()
+
+    def show_photo(self, visit: Visit) -> None:
+        dialog = PhotoDialog(visit, self)
+        self.photo_dialog = dialog  # reachable for tests; replaced on the next open
+        dialog.exec()
 
     def open(self) -> None:
         self.refresh()

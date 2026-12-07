@@ -250,6 +250,15 @@ class DropDown(QComboBox):
         install_focus_tracking()
         self.setStyleSheet("QComboBox::drop-down { border: none; width: 0; }")
 
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        # The list is otherwise as narrow as the button and cuts long entries
+        # ("chrome.exe　Inbox", camera names) with no way to read them.
+        view = self.view()
+        if view is not None:
+            wanted = view.sizeHintForColumn(0) + 2 * theme.SPACE_12
+            view.setMinimumWidth(min(max(self.width(), wanted), theme.D["settings_width"]))
+        super().showPopup()
+
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self)
@@ -563,9 +572,20 @@ class ArmButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_armed(True)
 
+    def _idle_text(self) -> str:
+        if not self._armed:
+            return "開始監看"
+        if self._automatic_pause:
+            return "自動暫停"
+        # "監看中" beside a red dot told users they were protected while the
+        # camera was missing or detection had failed.
+        if self._status in (Status.NO_CAMERA, Status.ERROR):
+            return "無法監看"
+        return "監看中"
+
     def set_armed(self, armed: bool) -> None:
         self._armed = armed
-        self.setText("監看中" if armed else "開始監看")
+        self.setText(self._idle_text())
         self.setAccessibleName("暫停監看" if armed else "開始監看")
         pad = theme.D["arm_padding"]
         dot = theme.D["dot"] + theme.SPACE_8 if armed else 0
@@ -577,6 +597,8 @@ class ArmButton(QPushButton):
     def set_status(self, status: Status) -> None:
         changed = status != self._status
         self._status = status
+        if changed and not self.underMouse():
+            self.setText(self._idle_text())
         target = QColor(theme.STATUS_COLOR[status])
         if not motion.animations_enabled() or not self.isVisible():
             self._color_animation.stop()
@@ -590,10 +612,8 @@ class ArmButton(QPushButton):
     def set_automatic_pause(self, paused: bool) -> None:
         self._automatic_pause = paused
         if paused:
-            self.setText("自動暫停")
             self.set_status(Status.PAUSED)
-        else:
-            self.setText("監看中" if self._armed else "開始監看")
+        self.setText(self._idle_text())
         self.setAccessibleDescription("自動暫停" if paused else "")
         self.update()
 
@@ -613,7 +633,7 @@ class ArmButton(QPushButton):
 
     def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
         if self._armed and not self._automatic_pause:
-            self.setText("監看中")
+            self.setText(self._idle_text())
         super().leaveEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802

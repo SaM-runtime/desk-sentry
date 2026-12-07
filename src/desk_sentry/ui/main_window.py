@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
@@ -24,6 +25,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QFont,
+    QFontMetricsF,
     QKeyEvent,
     QKeySequence,
     QPainter,
@@ -105,6 +107,10 @@ _DISCREET_CUES = [
     ("none", "不顯示（只執行警示動作）"),
 ]
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
+_AWAY_GUARD_HINT = "你離開座位時，有人靠近或坐到你的位子就拍一張照片"
+_AWAY_GUARD_NEEDS_SEAT = "需要先開啟進階設定「你自己」的「排除坐在鏡頭前的自己」，才能判斷你離座"
+_SEAT_HINT = "  ·  點畫面中的你可重新指定座位"
+_SEAT_HINT_AWAY = "  ·  你就在座位上？點一下畫面中的自己，或等約 30 秒自動修正"
 _UNKNOWN_LEVELS = [("high", LEVEL_TEXT[Level.HIGH]), ("medium", LEVEL_TEXT[Level.MEDIUM])]
 _CORNERS = [
     ("top-right", "右上"),
@@ -245,15 +251,25 @@ class _ElidedLabel(QLabel):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
+    def _text_width(self) -> int:
+        # Integer metrics round a 88.4 px title down to 88; a label exactly that
+        # wide then elided it ("Desk Sent…") with the whole toolbar free.
+        return math.ceil(QFontMetricsF(self.font()).horizontalAdvance(self._full_text)) + 1
+
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         hint = super().sizeHint()
-        return QSize(self.fontMetrics().horizontalAdvance(self._full_text), hint.height())
+        return QSize(self._text_width(), hint.height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(0, super().minimumSizeHint().height())
 
+    @property
+    def full_text(self) -> str:
+        return self._full_text
+
     def setText(self, text: str) -> None:  # noqa: N802 - Qt API
         self._full_text = text
+        self.updateGeometry()
         self._refresh_text()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
@@ -261,8 +277,12 @@ class _ElidedLabel(QLabel):
         self._refresh_text()
 
     def _refresh_text(self) -> None:
-        shown = self.fontMetrics().elidedText(
-            self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())
+        shown = (
+            self._full_text
+            if self.width() >= self._text_width()
+            else self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())
+            )
         )
         QLabel.setText(self, shown)
 
@@ -283,10 +303,15 @@ class _MainMirrorView(MirrorView):
     def resume_rect(self) -> QRectF:
         return QRectF(self._resume_rect)
 
+    @property
+    def retry_rect(self) -> QRectF:
+        return QRectF(self._retry_rect)
+
     def set_automatic_pause_detail(self, detail: str | None) -> None:
         self._pause_detail = detail
         if detail is not None:
             self._resume_rect = QRectF()
+            self._retry_rect = QRectF()
         self.update()
 
     def set_discreet(self, enabled: bool) -> None:
@@ -374,6 +399,7 @@ class _MainMirrorView(MirrorView):
         painter.setPen(QColor(theme.TEXT_2))
         painter.drawText(detail_rect, Qt.AlignmentFlag.AlignCenter, self._pause_detail)
         self._resume_rect = QRectF()
+        self._retry_rect = QRectF()
 
     def _draw_discreet(self, painter: QPainter, outer: QRectF) -> None:
         icon_size = theme.NO_IMAGE_ICON
@@ -409,6 +435,7 @@ class _MainMirrorView(MirrorView):
         painter.setPen(QColor(theme.TEXT_2))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, text)
         self._resume_rect = QRectF()
+        self._retry_rect = QRectF()
 
 
 class MainWindow(QMainWindow):
@@ -449,6 +476,7 @@ class MainWindow(QMainWindow):
         self.on_open_update: Callable[[], None] | None = None
         self.on_skip_update: Callable[[], None] | None = None
         self.on_open_visits: Callable[[], None] | None = None
+        self.on_retry_camera: Callable[[], None] | None = None
         self._unseen_visits = 0
         self._update_checking = False
         self._display_version = display_version or get_build_info().display_version
@@ -557,6 +585,7 @@ class MainWindow(QMainWindow):
         resume = getattr(self.mirror, "resume_requested", None)
         if resume is not None:
             resume.connect(self._resume_if_manual)
+        self.mirror.retry_requested.connect(self._retry_camera)
         self.visits_banner = QPushButton()
         self.visits_banner.setObjectName("visitsBanner")
         self.visits_banner.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -607,10 +636,10 @@ class MainWindow(QMainWindow):
         self._people_stats = _ElidedLabel("畫面中沒有其他人")
         self._people_stats.setObjectName("peopleStats")
         info_layout.addWidget(self._people_stats)
-        info_hint = _ElidedLabel("  ·  點畫面中的你可重新指定座位")
-        info_hint.setObjectName("statsHint")
-        info_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        info_layout.addWidget(info_hint, 1)
+        self._info_hint = _ElidedLabel(_SEAT_HINT)
+        self._info_hint.setObjectName("statsHint")
+        self._info_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        info_layout.addWidget(self._info_hint, 1)
         self._stats = QLabel("—")
         self._stats.setObjectName("stats")
         self._stats.setVisible(self._settings.diagnostics)
@@ -756,12 +785,19 @@ class MainWindow(QMainWindow):
             _setting_row("靜止多久後不再提醒", self.still, "例如坐在你後面的同事")
         )
         self.camera = _CameraDropDown()
-        self.camera.setFixedSize(theme.D["dropdown_width"], theme.D["control_height"])
+        # Full row width: at 132 px "Integrated Webcam" and the "not found"
+        # message were both cut off.
+        self.camera.setFixedHeight(theme.D["control_height"])
+        self.camera.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.camera.setMinimumWidth(theme.D["dropdown_width"])
+        self.camera.currentTextChanged.connect(self.camera.setToolTip)
         self.camera.addItem("讀取中…", None)
         self.camera.setEnabled(False)
         self.camera.activated.connect(self._camera_chosen)
         self.camera.popup_shown.connect(lambda: self._request_camera_list(show_loading=False))
-        detection.add_row(_setting_row("攝影機", self.camera, "換攝影機後會自動重新連線"))
+        detection.add_row(
+            _setting_row("攝影機", self.camera, "換攝影機後會自動重新連線", stacked=True)
+        )
         self.camera_mode = _combo(_CAMERA_MODES, s.camera_mode)
         self.camera_mode.currentIndexChanged.connect(
             lambda _index: self._update(camera_mode=str(self.camera_mode.currentData()))
@@ -813,13 +849,10 @@ class MainWindow(QMainWindow):
         self.away_guard = Switch()
         self.away_guard.setChecked(s.away_guard)
         self.away_guard.toggled.connect(self._away_guard_changed)
-        guard.add_row(
-            _setting_row(
-                "離座看守",
-                self.away_guard,
-                "你離開座位時，有人靠近或坐到你的位子就拍一張照片",
-            )
+        self.away_guard_row = guard.add_row(
+            _setting_row("離座看守", self.away_guard, _AWAY_GUARD_HINT)
         )
+        self.away_guard_hint = _required_hint(self.away_guard_row)
         # Each privacy-relevant part is its own switch, off by default, and only
         # shown once the guard itself is on.
         self.away_guard_save = Switch()
@@ -874,7 +907,13 @@ class MainWindow(QMainWindow):
         self.exclude_self = Switch()
         self.exclude_self.setChecked(s.exclude_self)
         self.exclude_self.toggled.connect(lambda value: self._update(exclude_self=bool(value)))
-        yourself.add_row(_setting_row("排除坐在鏡頭前的自己", self.exclude_self))
+        yourself.add_row(
+            _setting_row(
+                "排除坐在鏡頭前的自己",
+                self.exclude_self,
+                "關閉後無法判斷你是否在座位，離座看守與離座時自動動作不會運作",
+            )
+        )
         self.recalibrate = QPushButton("重新辨識")
         self.recalibrate.setObjectName("secondaryButton")
         self.recalibrate.setFixedHeight(theme.D["control_height"])
@@ -930,7 +969,7 @@ class MainWindow(QMainWindow):
         self.cover_app_row = evade.add_row(
             _setting_row("掩護視窗", cover_picker, "先切到此程式，再執行下面的動作")
         )
-        evade.add_row(_setting_row("同時執行", self.action))
+        evade.add_row(_setting_row("同時執行", self.action, "有人靠近到你身後並停留片刻時自動執行"))
         self.target_app = DropDown()
         self.target_app.setFixedSize(theme.D["dropdown_width"], theme.D["control_height"])
         self.target_app.activated.connect(self._target_app_chosen)
@@ -1060,8 +1099,16 @@ class MainWindow(QMainWindow):
         self.mark_false_hotkey = QKeySequenceEdit(QKeySequence(s.mark_false_hotkey))
         self.mark_real_hotkey = QKeySequenceEdit(QKeySequence(s.mark_real_hotkey))
         self._mark_hotkey_controls = {
-            "false_alarm": (self.mark_false_hotkey, "mark_false_hotkey", "剛才的警示是誤報"),
-            "real": (self.mark_real_hotkey, "mark_real_hotkey", "剛才的警示是真的"),
+            "false_alarm": (
+                self.mark_false_hotkey,
+                "mark_false_hotkey",
+                "剛才的警示是誤報（需開啟診斷記錄）",
+            ),
+            "real": (
+                self.mark_real_hotkey,
+                "mark_real_hotkey",
+                "剛才的警示是真的（需開啟診斷記錄）",
+            ),
         }
         self._mark_hotkey_hints: dict[str, QLabel] = {}
         for kind, (mark_editor, _field, description) in self._mark_hotkey_controls.items():
@@ -1433,6 +1480,10 @@ class MainWindow(QMainWindow):
             if key
             in ("discreet_cue", "discreet_corner", "discreet_screen_mode", "discreet_screens")
         )
+        # Away detection only exists relative to the user's own seat: switching
+        # an away feature on without it used to do nothing, silently.
+        if changes.get("away_guard") is True or changes.get("away_action", "none") != "none":
+            changes = {**changes, "exclude_self": True}
         self._settings = replace(self._settings, **changes).normalized()  # type: ignore[arg-type]
         self._sync_discreet_ui()
         self._sync_away_guard_ui()
@@ -1500,6 +1551,7 @@ class MainWindow(QMainWindow):
                 self.camera.addItem("找不到攝影機（點開重新搜尋）", None)
             self.camera.setEnabled(True)
             self.camera.blockSignals(False)
+            self.camera.setToolTip(self.camera.currentText())
             self._camera_retry_timer.start()
             return
 
@@ -1560,6 +1612,7 @@ class MainWindow(QMainWindow):
         self.camera.setCurrentIndex(selected)
         self.camera.setEnabled(True)
         self.camera.blockSignals(False)
+        self.camera.setToolTip(self.camera.currentText())
 
         if auto_select:
             camera_index, camera_id, camera_name = self.camera.itemData(selected)
@@ -1815,6 +1868,15 @@ class MainWindow(QMainWindow):
             max(0, self.away_guard_keep_days.findData(str(s.away_guard_keep_days)))
         )
         self.away_guard_keep_days.blockSignals(False)
+        if self.exclude_self.isChecked() != s.exclude_self:
+            self.exclude_self.blockSignals(True)
+            self.exclude_self.setChecked(s.exclude_self)
+            self.exclude_self.blockSignals(False)
+        blind = s.away_guard and not s.exclude_self
+        self.away_guard_hint.setText(_AWAY_GUARD_NEEDS_SEAT if blind else _AWAY_GUARD_HINT)
+        self.away_guard_hint.setStyleSheet(
+            f"color: {theme.STATUS_COLOR[Status.ALERT]};" if blind else ""
+        )
         # Progressive disclosure: the guard's options appear only once it is on.
         for row in (self.away_guard_save_row, self.away_guard_locked_row):
             row.setVisible(s.away_guard)
@@ -2221,6 +2283,12 @@ class MainWindow(QMainWindow):
         self.mirror.set_automatic_pause_detail(automatic_detail)
         self._render_armed()
 
+    def _retry_camera(self) -> None:
+        if self.on_retry_camera is not None:
+            self.on_retry_camera()
+        # Also refresh the picker: the camera may have come back under a new entry.
+        self._request_camera_list(show_loading=False)
+
     def _resume_if_manual(self) -> None:
         if self._pause_reason not in _AUTOMATIC_PAUSE_REASONS:
             self.toggle_armed()
@@ -2283,6 +2351,11 @@ class MainWindow(QMainWindow):
         self._people_stats.setText(
             f"畫面中其他人 {snap.people}" if snap.people else "畫面中沒有其他人"
         )
+        # "Away" while the user is looking at this window means the saved seat
+        # no longer matches them: say how to fix it instead of only waiting.
+        seat_hint = _SEAT_HINT_AWAY if snap.status is Status.AWAY else _SEAT_HINT
+        if self._info_hint.full_text != seat_hint:
+            self._info_hint.setText(seat_hint)
         if snap.status in (Status.PAUSED, Status.NO_CAMERA, Status.ERROR):
             self._stats.setText("—")
         else:

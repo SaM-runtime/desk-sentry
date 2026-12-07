@@ -1,0 +1,113 @@
+"""The user can reconnect the camera now instead of waiting out the retry delay."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
+
+from desk_sentry.config import Settings
+from desk_sentry.engine import CAMERA_FATAL_RETRY_INITIAL, Engine, Snapshot, _LoopState
+from desk_sentry.sentry import Status
+from desk_sentry.ui.main_window import MainWindow
+from test_engine16 import CameraStub, Detector
+
+
+def _engine(factory) -> Engine:
+    return Engine(
+        Detector(), Settings(exclude_self=False), lambda _snapshot: None, camera_factory=factory
+    )
+
+
+def test_retry_reopens_at_once_after_a_fatal_camera_error(monkeypatch) -> None:
+    created: list[CameraStub] = []
+
+    def factory(index: int) -> CameraStub:
+        camera = CameraStub(index, fatal=not created)
+        created.append(camera)
+        return camera
+
+    engine = _engine(factory)
+    state = _LoopState()
+    engine._step(state)  # the first camera dies: the engine now waits >= 30 s
+    monkeypatch.setattr(engine._wake, "wait", lambda _timeout: True)
+    engine._step(state)
+    assert len(created) == 1
+
+    engine._wake.clear()
+    engine.retry_camera()
+    assert engine._wake.is_set()
+    engine._step(state)
+
+    assert len(created) == 2 and engine._camera is created[1]
+    assert engine._camera_retry_delay == CAMERA_FATAL_RETRY_INITIAL
+
+
+def test_retry_replaces_a_camera_that_is_waiting_to_reconnect() -> None:
+    created: list[CameraStub] = []
+    stopped: list[CameraStub] = []
+
+    class Stub(CameraStub):
+        def stop(self) -> None:
+            stopped.append(self)
+
+    def factory(index: int) -> CameraStub:
+        camera = Stub(index, frame=False)
+        created.append(camera)
+        return camera
+
+    engine = _engine(factory)
+    state = _LoopState()
+    engine._step(state)
+    assert len(created) == 1 and not stopped
+
+    engine.retry_camera()
+    engine._step(state)
+
+    assert stopped == [created[0]]
+    assert len(created) == 2 and engine._camera is created[1]
+
+
+def test_retry_leaves_a_working_camera_alone() -> None:
+    created: list[CameraStub] = []
+    stopped: list[CameraStub] = []
+
+    class Stub(CameraStub):
+        def stop(self) -> None:
+            stopped.append(self)
+
+    def factory(index: int) -> CameraStub:
+        camera = Stub(index, frame=True)
+        created.append(camera)
+        return camera
+
+    engine = _engine(factory)
+    state = _LoopState()
+    engine._step(state)
+    engine.retry_camera()
+    engine._step(state)
+
+    assert len(created) == 1 and not stopped
+    assert not engine._retry_requested.is_set()
+
+
+def test_no_camera_screen_offers_retry_and_only_there(qtbot) -> None:
+    window = MainWindow(Settings(), lambda _settings: None)
+    qtbot.addWidget(window)
+    window.resize(1180, 640)
+    window.show()
+    requests: list[bool] = []
+    window.on_retry_camera = lambda: requests.append(True)
+
+    window.show_snapshot(Snapshot(Status.NO_CAMERA))
+    window.mirror.grab()  # paint, so the button has a place
+    rect = window.mirror.retry_rect
+    assert rect.isValid() and not window.mirror.resume_rect.isValid()
+    QTest.mouseClick(window.mirror, Qt.MouseButton.LeftButton, pos=QPointF(rect.center()).toPoint())
+    assert requests == [True]
+
+    for status in (Status.PAUSED, Status.ERROR):
+        window.show_snapshot(Snapshot(status))
+        window.mirror.grab()
+        assert not window.mirror.retry_rect.isValid()
+    window.allow_close = True
+    window.close()

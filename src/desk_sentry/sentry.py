@@ -76,6 +76,12 @@ _DUPLICATE_SELF_MOTION = 0.35
 # "present": only a confident detection sitting in the seat zone counts.
 _PRESENT_SCORE = 0.6  # measured: user p5 0.71, empty chair max 0.55
 _PRESENT_ZONE_IOU = 0.3
+# The seat zone is calibrated once and then saved. When the camera, the laptop
+# or the chair moves, the user stops matching it, is reported as away, and every
+# alert is silently suppressed until they notice and click themselves again.
+# Someone large, seated and confidently detected for this long while the user
+# is "away" is therefore taken to be the user at a new position.
+RESEAT_SECONDS = 30.0
 
 # A low, smaller box beside the seated user can be their mouse hand/arm.
 # This is a per-frame role only: never retain its identity or presence timestamp.
@@ -330,6 +336,15 @@ class AlertEngine:
             self._last_self_seen = now  # grace period right after arming
         away = zone_box is not None and now - self._last_self_seen >= AWAY_SECONDS
         if away:
+            reseated = self._reseated_user(tracks, now, width, height)
+            if reseated is not None:
+                # This frame still reports "away"; from the next one the user
+                # matches the new zone, exactly as after the first calibration.
+                calibrated = policy.self_zone = expand_zone(reseated.box, width, height)
+                self._self_ids.add(reseated.track_id)
+                roles[reseated.track_id] = Role.SELF
+                self._last_self_seen = now
+                self._last_self_box = reseated.box
             intruders, approaching = 0, False
             if self._alert_active:
                 self._alert_active = False
@@ -443,6 +458,22 @@ class AlertEngine:
             if sideways or approaching:
                 noticed.append(track.track_id)
         return tuple(noticed)
+
+    def _reseated_user(
+        self, tracks: list[Track], now: float, width: int, height: int
+    ) -> Track | None:
+        """The user sitting where the saved seat zone no longer is (see RESEAT_SECONDS)."""
+
+        track = _largest_seated([t for t in tracks if t.last_seen == now], width, height)
+        if (
+            track is None
+            or now - track.first_seen < RESEAT_SECONDS
+            # An empty chair or a coat scores low; a walker never lasts this long.
+            or track.score < _PRESENT_SCORE
+            or track.mean_score < _PRESENT_SCORE
+        ):
+            return None
+        return track
 
     def _is_self_continuation(
         self,

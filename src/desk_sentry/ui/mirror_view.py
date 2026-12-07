@@ -70,6 +70,7 @@ class MirrorView(QWidget):
 
     picked = Signal(float, float)
     resume_requested = Signal()
+    retry_requested = Signal()
 
     def __init__(
         self,
@@ -96,6 +97,7 @@ class MirrorView(QWidget):
         self._border_target = QColor(border_color)
         self._stage_hovered = False
         self._resume_rect = QRectF()
+        self._retry_rect = QRectF()
         self._status_pill_rect: QRectF | None = None
         self._painted_chip_rects: list[QRectF] = []
         self._tracks: dict[int, _TrackPaintState] = {}
@@ -190,6 +192,15 @@ class MirrorView(QWidget):
             and event.button() is Qt.MouseButton.LeftButton
         ):
             self.resume_requested.emit()
+            event.accept()
+            return
+        if (
+            self._image is None
+            and self._snapshot.status is Status.NO_CAMERA
+            and self._retry_rect.contains(event.position())
+            and event.button() is Qt.MouseButton.LeftButton
+        ):
+            self.retry_requested.emit()
             event.accept()
             return
         if not self._pickable:
@@ -546,13 +557,16 @@ class MirrorView(QWidget):
     def _draw_no_image(self, p: QPainter, outer: QRectF) -> None:
         title, detail = theme.STATUS_TEXT[self._snapshot.status]
         paused = self._snapshot.status is Status.PAUSED and not self._compact
+        # Waiting out a reconnect delay of up to five minutes with no way to say
+        # "I just plugged it back in" left testers restarting the app.
+        retry = self._snapshot.status is Status.NO_CAMERA and not self._compact
         total_height = (
             theme.NO_IMAGE_ICON
             + theme.SPACE_12
             + theme.NO_IMAGE_TITLE_HEIGHT
             + theme.SPACE_6
             + theme.NO_IMAGE_DETAIL_HEIGHT
-            + (theme.SPACE_12 + theme.PRIMARY_BUTTON_HEIGHT if paused else 0)
+            + (theme.SPACE_12 + theme.PRIMARY_BUTTON_HEIGHT if paused or retry else 0)
         )
         top = outer.center().y() - total_height / 2
 
@@ -587,25 +601,36 @@ class MirrorView(QWidget):
         p.drawText(detail_rect, Qt.AlignmentFlag.AlignCenter, detail)
 
         self._resume_rect = QRectF()
-        if paused:
+        self._retry_rect = QRectF()
+        if paused or retry:
+            label = "開始監看" if paused else "立即重試"
             button_width = max(
                 theme.PRIMARY_BUTTON_MIN_WIDTH,
-                p.fontMetrics().horizontalAdvance("開始監看") + 2 * theme.PRIMARY_BUTTON_H_PADDING,
+                p.fontMetrics().horizontalAdvance(label) + 2 * theme.PRIMARY_BUTTON_H_PADDING,
             )
-            self._resume_rect = QRectF(
+            button = QRectF(
                 outer.center().x() - button_width / 2,
                 detail_rect.bottom() + theme.SPACE_12,
                 button_width,
                 theme.PRIMARY_BUTTON_HEIGHT,
             )
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(theme.ACCENT))
             button_radius = theme.PRIMARY_BUTTON_HEIGHT / 2
-            p.drawRoundedRect(self._resume_rect, button_radius, button_radius)
             font.setWeight(QFont.Weight.DemiBold)
             p.setFont(font)
-            p.setPen(QColor(theme.ON_ACCENT))
-            p.drawText(self._resume_rect, Qt.AlignmentFlag.AlignCenter, "開始監看")
+            if paused:
+                self._resume_rect = button
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawRoundedRect(button, button_radius, button_radius)
+                p.setPen(QColor(theme.ON_ACCENT))
+            else:
+                # Secondary look: the app is already retrying on its own.
+                self._retry_rect = button
+                p.setPen(QPen(QColor(theme.BORDER), 1))
+                p.setBrush(QColor(theme.RAISED))
+                p.drawRoundedRect(button, button_radius, button_radius)
+                p.setPen(QColor(theme.TEXT))
+            p.drawText(button, Qt.AlignmentFlag.AlignCenter, label)
 
     def _draw_overlays(self, p: QPainter, target: QRectF) -> None:
         if self._snapshot.self_zone is not None and not self._compact and self._stage_hovered:
