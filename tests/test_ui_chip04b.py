@@ -29,6 +29,7 @@ def test_long_target_app_chip_stays_inside_settings_panel(qtbot: QtBot) -> None:
     assert scroll is not None
 
     def assert_bounded() -> None:
+        QApplication.processEvents()  # let the opened groups finish laying out
         scroll.ensureWidgetVisible(chip.remove_button)
         QApplication.processEvents()
         remove_rect = chip.remove_button.rect().translated(

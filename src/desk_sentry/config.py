@@ -30,6 +30,9 @@ DEFAULT_SCHEDULE_START = "08:30"
 DEFAULT_SCHEDULE_END = "18:30"
 DEFAULT_SCHEDULE_DAYS = (0, 1, 2, 3, 4)
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
+_SCREEN_REFERENCE_KEYS = frozenset(
+    {"serial", "model", "manufacturer", "name", "geometry", "number"}
+)
 MAX_TARGET_APPS = 8
 MAX_EXE_LENGTH = 260
 DEFAULT_HIDE_HOTKEY = "Ctrl+Alt+H"
@@ -85,7 +88,8 @@ class Settings:
     alert_far_passersby: bool = False
     # Alert level ("high" / "medium") for people nobody has labelled.
     unknown_level: str = "high"
-    show_mirror: bool = True
+    show_mirror: bool = False
+    mirror_onboarded: bool = False
     edge_flash: bool = True
     sound: bool = True
     discreet: bool = False
@@ -113,6 +117,7 @@ class Settings:
     # Visit photos taken after this (wall-clock seconds) count as new.
     away_guard_seen_at: float = 0.0
     mirror_corner: str = "top-right"
+    mirror_screen: dict[str, str] | None = None
     mirror_width: int = 360
     # Numbers-only diagnostics log (boxes, scores, verdicts); never images.
     diagnostics: bool = False
@@ -148,6 +153,8 @@ class Settings:
         s.auto_yield_camera = s.auto_yield_camera if isinstance(s.auto_yield_camera, bool) else True
         if s.sensitivity not in SENSITIVITY:
             s.sensitivity = "medium"
+        s.show_mirror = s.show_mirror if isinstance(s.show_mirror, bool) else False
+        s.mirror_onboarded = s.mirror_onboarded if isinstance(s.mirror_onboarded, bool) else False
         if s.action not in ACTIONS:
             s.action = "none"
         s.discreet = s.discreet if isinstance(s.discreet, bool) else False
@@ -164,8 +171,7 @@ class Settings:
                     clean = {
                         k: v
                         for k, v in reference.items()
-                        if k in ("serial", "model", "manufacturer", "name", "geometry", "number")
-                        and isinstance(v, str)
+                        if k in _SCREEN_REFERENCE_KEYS and isinstance(v, str)
                     }
                     if clean and clean not in references:
                         references.append(clean)
@@ -197,6 +203,12 @@ class Settings:
         s.schedule_days = normalize_schedule_days(s.schedule_days)
         if s.mirror_corner not in CORNERS:
             s.mirror_corner = "top-right"
+        if (
+            not isinstance(s.mirror_screen, dict)
+            or not _SCREEN_REFERENCE_KEYS.issubset(s.mirror_screen)
+            or not all(isinstance(value, str) for value in s.mirror_screen.values())
+        ):
+            s.mirror_screen = None
         s.mirror_width = min(max(int(s.mirror_width), 240), 960)
         s.target_apps = normalize_target_apps(s.target_apps)
         cover = normalize_target_apps((s.cover_app,))
@@ -278,6 +290,8 @@ def load(path: Path) -> Settings:
         return Settings()
     known = {f.name for f in fields(Settings) if not f.name.startswith("_")}
     values = {k: v for k, v in raw.items() if k in known}
+    if "show_mirror" in raw and "mirror_onboarded" not in raw:
+        values["mirror_onboarded"] = True
     values["_extra_settings"] = {
         k: v for k, v in raw.items() if k not in known and k != "target_app"
     }
