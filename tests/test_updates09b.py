@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtWidgets import QKeySequenceEdit, QLineEdit
 
+from conftest import release_bytes
 from desk_sentry import __version__, config, update_check
 from desk_sentry import app as app_module
 from desk_sentry.build_info import BuildInfo
@@ -19,7 +20,7 @@ from test_app_review05c import local_app as local_app
 
 
 def test_explicit_manual_check_is_one_off_consent_with_auto_disabled(monkeypatch):
-    request = Mock(return_value=io.BytesIO(b'{"tag_name":"v2.1.0"}'))
+    request = Mock(return_value=io.BytesIO(release_bytes()))
     monkeypatch.setattr("urllib.request.urlopen", request)
     automatic = update_check.check_for_update("2.0.0", enabled=False, now=100)
     assert not automatic.attempted
@@ -121,7 +122,7 @@ def test_manual_button_with_auto_off_download_skip_and_restart(
         "get_build_info",
         lambda: BuildInfo(__version__, "abc1234", False, "today", True),
     )
-    request = Mock(side_effect=lambda *a, **k: io.BytesIO(b'{"tag_name":"v2.1.0"}'))
+    request = Mock(side_effect=lambda *a, **k: io.BytesIO(release_bytes()))
     monkeypatch.setattr("urllib.request.urlopen", request)
     opened = []
     monkeypatch.setattr(
@@ -182,7 +183,7 @@ def test_error_persists_and_manual_development_only_shows_latest(local_app, qtbo
     qtbot.waitUntil(lambda: not restarted._update_busy, timeout=3000)
     assert restarted.window.update_status_label.text() == "無法連線 GitHub，稍後再試"
     assert request.call_count == 1
-    request.side_effect = lambda *a, **k: io.BytesIO(b'{"tag_name":"v2.1.0"}')
+    request.side_effect = lambda *a, **k: io.BytesIO(release_bytes())
     restarted.window.check_updates_button.click()
     qtbot.waitUntil(lambda: not restarted._update_busy, timeout=3000)
     assert restarted.window.update_status_label.text() == "開發版 · 最新正式版 2.1.0"

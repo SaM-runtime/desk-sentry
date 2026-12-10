@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from desk_sentry.config import Settings
@@ -22,8 +22,8 @@ def _window(qtbot: QtBot, settings: Settings, seen: list[Settings] | None = None
     qtbot.addWidget(window)
     window.resize(1180, 640)
     window.show()
+    window.show_page("privacy")  # 低調模式 lives on the 低調與偽裝 page
     QApplication.processEvents()
-    window.expand_all_settings_groups()  # these rows live in folded 進階設定 groups
     return window
 
 
@@ -60,7 +60,7 @@ def test_discreet_settings_disable_identifying_cues_without_losing_values(qtbot:
     assert window.discreet_corner_row.isVisibleTo(window)
     for row, notice in window.discreet_disabled_rows:
         assert not row.isEnabled()
-        assert notice.isVisibleTo(window)
+        assert not notice.isHidden()  # shown on its own page (提醒 / 自動動作)
         assert notice.text() == "低調模式開啟中"
     assert not window.compact_button.isEnabled()
     assert window.settings.show_mirror and window.settings.edge_flash and window.settings.sound
@@ -79,10 +79,9 @@ def test_discreet_settings_disable_identifying_cues_without_losing_values(qtbot:
 
 def test_discreet_cue_dependency_keeps_focus_and_wheel_behavior(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(discreet=True, discreet_cue="dot"))
-    content = window.findChild(QWidget, "settingsContent")
-    scroll = window.findChild(QScrollArea, "settingsScroll")
-    assert content is not None and scroll is not None
-    assert window.focusWidget() is content
+    scroll = window.settings_scroll("privacy")
+    window.page_root().setFocus()
+    assert window.focusWidget() is scroll.widget()
 
     window.discreet_cue.setCurrentIndex(window.discreet_cue.findData("line"))
     assert not window.discreet_corner_row.isVisible()
@@ -113,6 +112,7 @@ def test_discreet_cue_dependency_keeps_focus_and_wheel_behavior(qtbot: QtBot) ->
 
 def test_discreet_stage_drops_live_and_cached_images_until_a_new_normal_frame(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(discreet=False))
+    window.show_page("overview")
     window.show_snapshot(_snapshot(value=32))
     assert window.mirror._image is not None
     assert window.mirror._tracks

@@ -13,7 +13,7 @@ def _window(qtbot: QtBot, settings: Settings) -> MainWindow:
     window = MainWindow(settings, lambda _settings: None)
     qtbot.addWidget(window)
     window.show()
-    window.expand_all_settings_groups()  # these rows live in folded 進階設定 groups
+    window.show_page("actions")  # the rows under test live on the 自動動作 page
     return window
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication, QScrollArea
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 from tools.ui_shots import _load_ui_fonts
 
@@ -309,13 +309,11 @@ def test_camera_15r_narrow_drawer_screenshot(qtbot: QtBot) -> None:
     qtbot.waitUntil(lambda: window.camera.currentText() == "USB Camera (2)")
     window.set_camera_status("shared", backend_detail="winrt")
     window.set_camera_diagnostics("版本：2.0.2\nbackend：shared\nbackend_detail：winrt")
-    window.settings_button.click()
-    qtbot.waitUntil(lambda: window._panel.isVisible())
-    scroll = window._panel.findChild(QScrollArea, "settingsScroll")
-    assert scroll is not None
-    scroll.ensureWidgetVisible(window.copy_camera_diagnostics)
+    window.reveal(window.copy_camera_diagnostics)
+    assert window.current_page == "detection"
+    page = window.settings_scroll()
 
     evidence = Path("." + "task") / ("evidence" + "-15") / "camera-settings.png"
     evidence.parent.mkdir(parents=True, exist_ok=True)
-    assert window._panel.grab().save(str(evidence))
+    assert page.grab().save(str(evidence))
     assert evidence.stat().st_size > 0

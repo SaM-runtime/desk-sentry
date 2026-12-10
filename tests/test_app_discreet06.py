@@ -104,7 +104,10 @@ def test_discreet_suppresses_every_marker_and_hide_to_tray_notice(diagnostics):
     instance._hidden_to_tray()
 
     instance.tray.showMessage.assert_not_called()
-    assert instance._diagnostics.write.call_count == int(diagnostics)
+    kinds = [call.args[0] for call in instance._diagnostics.write.call_args_list]
+    assert kinds.count("marker") == int(diagnostics)
+    # Hiding the window is logged as an interface event, only with diagnostics on.
+    assert kinds.count("ui") == int(diagnostics)
 
 
 def test_discreet_mirror_hotkey_toggles_main_window_without_changing_compact_preference():

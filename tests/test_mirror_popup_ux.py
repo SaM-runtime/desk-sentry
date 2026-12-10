@@ -122,7 +122,7 @@ def test_declining_onboarding_immediately_ends_preview_and_stops_frame_forwardin
 
 def test_turning_off_regular_switch_immediately_ends_preview(local_app) -> None:
     build, path, _started = local_app
-    config.save(Settings(show_mirror=True, mirror_onboarded=True), path)
+    config.save(Settings(show_mirror=True, mirror_onboarded=True, tour_done=True), path)
     instance = build(start_hidden=False)
     instance.window.mirror_preview_button.click()
     assert instance.popup.isVisible() and instance.popup.previewing
@@ -244,7 +244,7 @@ def test_continued_alert_takes_over_preview_without_resetting_dismissal_cooldown
 
 def test_continued_alert_replaces_enabled_settings_preview_with_normal_popup(local_app) -> None:
     build, path, _started = local_app
-    config.save(Settings(show_mirror=True, mirror_onboarded=True), path)
+    config.save(Settings(show_mirror=True, mirror_onboarded=True, tour_done=True), path)
     instance = build(start_hidden=False)
     instance.window.mirror_preview_button.click()
     assert instance.popup.previewing
@@ -293,6 +293,7 @@ def test_disabled_onboarding_preview_tracks_frames_and_yields_to_real_alert(loca
             show_mirror=False,
             mirror_onboarded=False,
             mirror_corner="bottom-left",
+            tour_done=True,  # the first-run tour would hold the pop-up back
         ),
         path,
     )

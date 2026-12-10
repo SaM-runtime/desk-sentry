@@ -1,20 +1,19 @@
-"""Main window: a glanceable live mirror with a responsive settings panel."""
+"""Main window: a navigation rail, a live-mirror overview page and settings pages."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
 from contextlib import suppress
+from ctypes import wintypes
 from dataclasses import replace
 from datetime import datetime
 from threading import Thread
 
 from PySide6.QtCore import (
-    QEasingCurve,
+    QByteArray,
     QEvent,
-    QParallelAnimationGroup,
-    QPoint,
-    QPropertyAnimation,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -27,27 +26,31 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
-    QKeyEvent,
+    QGuiApplication,
+    QIcon,
     QKeySequence,
     QPainter,
     QResizeEvent,
     QShowEvent,
-    QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QButtonGroup,
     QComboBox,
     QFrame,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QKeySequenceEdit,
     QLabel,
+    QLayout,
     QLineEdit,
     QMainWindow,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -62,7 +65,8 @@ from desk_sentry.hotkey import parse as parse_hotkey
 from desk_sentry.people import LEVEL_TEXT, Level, PeopleBook
 from desk_sentry.schedule import next_boundary
 from desk_sentry.sentry import Status, zone_for_point
-from desk_sentry.ui import motion, theme
+from desk_sentry.ui import theme
+from desk_sentry.ui.bubble import StatusBubble
 from desk_sentry.ui.controls import (
     AppChip,
     ArmButton,
@@ -77,6 +81,9 @@ from desk_sentry.ui.controls import (
 from desk_sentry.ui.discreet import ScreenCatalog, ScreenInfo, ScreenMap, same_screen
 from desk_sentry.ui.mirror_view import MirrorView
 from desk_sentry.ui.people import PeopleEditor
+from desk_sentry.ui.scenery import SceneryStrip
+from desk_sentry.ui.system_panel import SystemPanel
+from desk_sentry.ui.tour import TourOverlay, TourStep, sample_snapshot
 
 SettingsCallback = Callable[[Settings], None]
 AppLister = Callable[[], list[tuple[str, str]]]  # (exe, example window title)
@@ -110,19 +117,43 @@ _DISCREET_CUES = [
 ]
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 _AWAY_GUARD_HINT = "你離開座位時，有人靠近或坐到你的位子就拍一張照片"
-_AWAY_GUARD_NEEDS_SEAT = "需要先開啟進階設定「你自己」的「排除坐在鏡頭前的自己」，才能判斷你離座"
-# One line per 進階設定 group: what is inside, so the folded list reads as an index.
-_GROUP_SUMMARIES = {
-    "低調模式": "隱藏畫面與提醒，改用不起眼的提示",
-    "偵測細節": "遠處與靜止的人、攝影機模式、開會時",
-    "你自己": "排除坐在鏡頭前的你、重新辨識座位",
-    "閃避": "有人靠近時切到掩護視窗或縮小程式",
-    "離座時自動動作": "離開座位一段時間後自動執行",
-    "認得的人": "沒標記過的人用哪個警戒程度",
-    "快捷鍵": "小鏡子、隱藏視窗與提醒標記",
-    "系統": "鎖定時暫停、診斷記錄、檢查更新",
-    "監看時段": "只在指定的時間與星期監看",
-}
+_AWAY_GUARD_NEEDS_SEAT = "需要先開啟「偵測」頁「你自己」的「排除坐在鏡頭前的自己」，才能判斷你離座"
+# Navigation: (key, label, glyph, one-line lead, the setting cards on that page).
+# Everyday choices come first; each page answers one question a new user has.
+_PAGES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
+    ("overview", "總覽", "home", "", ()),
+    ("alerts", "提醒", "bell", "有人從身後靠近時，要用什麼方式讓你知道。", ("提醒方式",)),
+    (
+        "detection",
+        "偵測",
+        "scan",
+        "多遠算靠近、用哪支攝影機，以及哪些人不需要提醒。",
+        ("偵測", "偵測細節", "你自己", "認得的人"),
+    ),
+    ("away", "離座", "seat", "你離開座位之後要做的事。", ("離座看守", "離座時自動動作")),
+    (
+        "privacy",
+        "低調與偽裝",
+        "shield",
+        "不想讓旁人看出這是什麼程式時使用。偵測照常進行，只是換一種不起眼的方式告訴你。",
+        ("低調模式", "偽裝", "桌面佈景"),
+    ),
+    (
+        "actions",
+        "自動動作",
+        "bolt",
+        "有人靠近時自動把畫面收起來，以及相關的快捷鍵與時段。",
+        ("閃避", "快捷鍵", "監看時段"),
+    ),
+    ("system", "系統", "settings", "開機啟動、診斷記錄與更新。", ("一般", "系統")),
+)
+_LED_LEGEND = (
+    (Status.CLEAR, "綠燈：沒有人靠近"),
+    (Status.ALERT, "橘燈：後方有人"),
+    (Status.APPROACHING, "紅燈：有人正在接近"),
+    (Status.PAUSED, "灰燈：已暫停"),
+)
+_WM_EXITSIZEMOVE = 0x0232
 _SEAT_HINT = "點畫面中的你可重新指定座位"
 _SEAT_HINT_AWAY = "你就在座位上？點一下畫面中的自己，或等約 30 秒自動修正"
 _UNKNOWN_LEVELS = [("high", LEVEL_TEXT[Level.HIGH]), ("medium", LEVEL_TEXT[Level.MEDIUM])]
@@ -254,90 +285,6 @@ class _SettingsCard(QFrame):
         return row
 
 
-class _GroupHeader(QPushButton):
-    """A button laid out with labels: sized by its layout, not by its (empty) text."""
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        layout = self.layout()
-        return layout.sizeHint() if layout is not None else super().sizeHint()
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        layout = self.layout()
-        return layout.minimumSize() if layout is not None else super().minimumSizeHint()
-
-
-class _SettingsGroup(QWidget):
-    """One folding group in the 進階設定 list (the Windows 11 settings expander).
-
-    The header names the group and says what is inside; one click opens it.
-    The list around it draws the card, so the body is not a card of its own.
-    """
-
-    def __init__(self, title: str, summary: str, body: _SettingsCard) -> None:
-        super().__init__()
-        self.title = title
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        inset = theme.D["space_4"]
-        holder = QHBoxLayout()
-        holder.setContentsMargins(inset, inset, inset, inset)
-        self.header = _GroupHeader()
-        self.header.setObjectName("settingsGroupHeader")
-        self.header.setCheckable(True)
-        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.header.setAccessibleName(title)
-        self.header.setAccessibleDescription(summary)
-        row = QHBoxLayout(self.header)
-        row.setContentsMargins(
-            theme.D["row_h_padding"] - inset,
-            theme.D["row_v_padding"] - inset,
-            theme.D["row_h_padding"] - inset,
-            theme.D["row_v_padding"] - inset,
-        )
-        row.setSpacing(theme.D["space_8"])
-        copy = QVBoxLayout()
-        copy.setContentsMargins(0, 0, 0, 0)
-        copy.setSpacing(theme.D["space_4"])
-        name = QLabel(title)
-        name.setObjectName("settingTitle")
-        self.summary = QLabel(summary)
-        self.summary.setObjectName("settingHint")
-        self._chevron = QLabel()
-        for label in (name, self.summary, self._chevron):
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        copy.addWidget(name)
-        copy.addWidget(self.summary)
-        row.addLayout(copy, 1)
-        row.addWidget(self._chevron, 0, Qt.AlignmentFlag.AlignVCenter)
-        holder.addWidget(self.header)
-        layout.addLayout(holder)
-        self._divider = _divider()
-        layout.addWidget(self._divider)
-        body.setObjectName("settingsGroupBody")
-        self.body = body
-        layout.addWidget(body)
-        self.header.toggled.connect(self.set_expanded)
-        self.set_expanded(False)
-
-    @property
-    def expanded(self) -> bool:
-        return self.header.isChecked()
-
-    def set_expanded(self, expanded: bool) -> None:
-        if self.header.isChecked() != expanded:
-            self.header.blockSignals(True)
-            self.header.setChecked(expanded)
-            self.header.blockSignals(False)
-        self.body.setVisible(expanded)
-        self._divider.setVisible(expanded)
-        size = theme.D["icon"]
-        pixmap = theme.glyph_icon("chevron", theme.TEXT_2, size).pixmap(size, size)
-        if expanded:  # Windows convention: down to open, up to close
-            pixmap = pixmap.transformed(QTransform().rotate(180))
-        self._chevron.setPixmap(pixmap)
-
-
 class _CameraDropDown(DropDown):
     """Camera picker that refreshes when its popup is opened."""
 
@@ -348,17 +295,38 @@ class _CameraDropDown(DropDown):
         super().showPopup()
 
 
-class _Scrim(QWidget):
-    clicked = Signal()
+def _layout_order(widget: QWidget) -> list[QWidget]:
+    """Every descendant in the order the layouts show them (not creation order)."""
 
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setObjectName("drawerScrim")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    result: list[QWidget] = []
 
-    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        self.clicked.emit()
-        super().mousePressEvent(event)  # type: ignore[arg-type]
+    def walk_layout(layout: QLayout) -> None:
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item is None:
+                continue
+            child = item.widget()
+            nested = item.layout()
+            if child is not None:
+                walk_widget(child)
+            elif nested is not None:
+                walk_layout(nested)
+
+    def walk_widget(current: QWidget) -> None:
+        if current.isWindow():
+            return  # a drop-down's popup list is a window of its own
+        result.append(current)
+        layout = current.layout()
+        if layout is not None:
+            walk_layout(layout)
+        else:
+            for child in current.findChildren(
+                QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+            ):
+                walk_widget(child)
+
+    walk_widget(widget)
+    return result
 
 
 class _ElidedLabel(QLabel):
@@ -658,16 +626,21 @@ class MainWindow(QMainWindow):
         self.on_hotkey: Callable[[str], bool] | None = None
         self.on_hide_hotkey: Callable[[str], bool] | None = None
         self.on_mark_hotkey: Callable[[str, str], bool] | None = None
+        self.on_preview_bubble: Callable[[], None] | None = None
+        self.on_page_changed: Callable[[str], None] | None = None
+        self.on_user_moved: Callable[[], None] | None = None
+        self.on_tour_finished: Callable[[bool], None] | None = None
+        self._snapshot_during_tour: Snapshot | None = None
+        self._status_before_tour = Status.PAUSED
         self._pause_reason: str | None = None
-        self._drawer_open = False
         self._narrow = False
-        self._drawer_animation: QParallelAnimationGroup | None = None
 
         self._last_status = Status.PAUSED
         self.setWindowTitle("Desk Sentry 後照鏡")
         self.setWindowIcon(theme.app_icon())
         self.resize(theme.D["main_default_width"], theme.D["main_default_height"])
         self.setMinimumSize(theme.D["main_min_width"], theme.D["main_min_height"])
+        self._restore_geometry(settings.window_geometry)
         self._root = QWidget()
         self._root.setObjectName("root")
         self._root.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -675,15 +648,21 @@ class MainWindow(QMainWindow):
         self._outer = QHBoxLayout(self._root)
         self._outer.setContentsMargins(0, 0, 0, 0)
         self._outer.setSpacing(0)
+        self._pages = QStackedWidget()
+        self._page_keys: list[str] = []
+        self._page_scrolls: dict[str, QScrollArea] = {}
+        self._page_columns: list[QWidget] = []
+        self._nav = self._build_nav()
         self._main = self._build_main()
-        self._panel = self._build_panel()
-        self._outer.addWidget(self._main, 1)
-        self._outer.addWidget(self._panel)
-        self._scrim = _Scrim(self._root)
-        self._scrim.clicked.connect(self.close_drawer)
-        self._scrim_effect = QGraphicsOpacityEffect(self._scrim)
-        self._scrim.setGraphicsEffect(self._scrim_effect)
-        self._scrim.hide()
+        self._add_page("overview", self._main)
+        self._build_pages()
+        self._outer.addWidget(self._nav)
+        self._outer.addWidget(self._pages, 1)
+        self._apply_tab_order()
+        self.show_page("overview")
+        self.tour = TourOverlay(
+            self._root, self._tour_steps(), show_page=self.show_page, on_finished=self._tour_ended
+        )
         self._render_armed()
         self._sync_discreet_ui()
         self._sync_away_guard_ui()
@@ -691,9 +670,68 @@ class MainWindow(QMainWindow):
         self._request_camera_list()
 
     # ---------------------------------------------------------------- layout
+    def _build_nav(self) -> QWidget:
+        rail = QFrame()
+        rail.setObjectName("navRail")
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(
+            theme.D["space_8"] + 2, theme.D["space_16"], theme.D["space_8"] + 2, theme.D["space_12"]
+        )
+        layout.setSpacing(2)
+        brand = QWidget()
+        brand.setFixedHeight(theme.D["toolbar_height"])
+        brand_layout = QHBoxLayout(brand)
+        brand_layout.setContentsMargins(theme.D["space_8"] + 2, 0, 0, 0)
+        brand_layout.setSpacing(theme.D["toolbar_gap"])
+        self._app_icon = QLabel()
+        self._app_icon.setPixmap(
+            theme.app_icon().pixmap(theme.D["toolbar_icon"], theme.D["toolbar_icon"])
+        )
+        self._app_icon.setFixedSize(theme.D["toolbar_icon"], theme.D["toolbar_icon"])
+        brand_layout.addWidget(self._app_icon)
+        self._toolbar_title = _ElidedLabel(theme.APP_NAME)
+        self._toolbar_title.setObjectName("windowTitle")
+        self._toolbar_title.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+        )
+        brand_layout.addWidget(self._toolbar_title, 1)
+        layout.addWidget(brand)
+        layout.addSpacing(theme.D["space_12"])
+        self.nav_buttons: dict[str, QPushButton] = {}
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        for key, label, glyph, _lead, _sections in _PAGES:
+            button = QPushButton(label)
+            button.setObjectName("navItem")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedHeight(theme.D["nav_item_height"])
+            button.setAccessibleName(label)
+            button.setIconSize(QSize(theme.D["icon"], theme.D["icon"]))
+            button.setProperty("navLabel", label)
+            button.setProperty("navGlyph", glyph)
+            button.toggled.connect(lambda _checked, button=button: self._paint_nav_icon(button))
+            button.clicked.connect(lambda _checked=False, key=key: self.show_page(key))
+            self._paint_nav_icon(button)
+            self._nav_group.addButton(button)
+            self.nav_buttons[key] = button
+            layout.addWidget(button)
+        layout.addStretch(1)
+        return rail
+
+    @staticmethod
+    def _paint_nav_icon(button: QPushButton) -> None:
+        color = theme.TEXT if button.isChecked() else theme.TEXT_2
+        button.setIcon(theme.glyph_icon(str(button.property("navGlyph")), color))
+
+    def _add_page(self, key: str, page: QWidget) -> None:
+        self._page_keys.append(key)
+        self._pages.addWidget(page)
+
     def _build_main(self) -> QWidget:
         main = QWidget()
         main.setObjectName("mainContent")
+        main.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         layout = QVBoxLayout(main)
         layout.setContentsMargins(
             theme.D["main_h_padding"],
@@ -707,18 +745,9 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout(toolbar)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(theme.D["toolbar_gap"])
-        self._app_icon = QLabel()
-        self._app_icon.setPixmap(
-            theme.app_icon().pixmap(theme.D["toolbar_icon"], theme.D["toolbar_icon"])
-        )
-        self._app_icon.setFixedSize(theme.D["toolbar_icon"], theme.D["toolbar_icon"])
-        header.addWidget(self._app_icon)
-        self._toolbar_title = _ElidedLabel("Desk Sentry")
-        self._toolbar_title.setObjectName("windowTitle")
-        self._toolbar_title.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
-        )
-        header.addWidget(self._toolbar_title)
+        self._overview_title = QLabel("總覽")
+        self._overview_title.setObjectName("pageTitle")
+        header.addWidget(self._overview_title)
         header.addStretch(1)
         self.history_button = IconButton("history", "最近提醒", size=theme.D["icon_button"])
         self.history_button.clicked.connect(lambda: self.on_history() if self.on_history else None)
@@ -726,9 +755,6 @@ class MainWindow(QMainWindow):
         self.compact_button = IconButton("pip", "小鏡子模式", size=theme.D["icon_button"])
         self.compact_button.clicked.connect(lambda: self.on_compact() if self.on_compact else None)
         header.addWidget(self.compact_button)
-        self.settings_button = IconButton("settings", "設定", size=theme.D["icon_button"])
-        self.settings_button.clicked.connect(self._toggle_drawer)
-        header.addWidget(self.settings_button)
         self.arm_button = ArmButton()
         self.arm_button.clicked.connect(self.toggle_armed)
         header.addWidget(self.arm_button)
@@ -765,6 +791,18 @@ class MainWindow(QMainWindow):
             lambda: self.on_open_visits() if self.on_open_visits else None
         )
         self.visits_banner.hide()
+        # Everything that shows what the camera sees lives in one block, so the
+        # disguise can swap the whole block for the 系統狀態 panel at once.
+        self._monitor_block = QWidget()
+        outer_layout = layout
+        layout = QVBoxLayout(self._monitor_block)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._monitor_layout = layout
+        outer_layout.addWidget(self._monitor_block, 1)
+        self.system_panel = SystemPanel()
+        self.system_panel.hide()
+        outer_layout.addWidget(self.system_panel, 1)
         layout.addWidget(self.visits_banner)
         self._visits_banner_gap = QWidget()
         self._visits_banner_gap.setFixedHeight(theme.D["space_12"])
@@ -782,7 +820,7 @@ class MainWindow(QMainWindow):
         leave_row.addStretch(1)
         leave_row.addWidget(self.leave_discreet_button)
         leave_row.addStretch(1)
-        layout.addLayout(leave_row)
+        outer_layout.addLayout(leave_row)
         self.pause_reason = QLabel()
         self.pause_reason.setObjectName("pauseReason")
         self.pause_reason.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -817,23 +855,7 @@ class MainWindow(QMainWindow):
         self._render_status(Snapshot(Status.PAUSED))
         return main
 
-    def _build_panel(self) -> QWidget:
-        panel = QFrame()
-        panel.setObjectName("panel")
-        panel.setFixedWidth(theme.D["settings_width"])
-        scroll = QScrollArea()
-        self._settings_scroll = scroll
-        scroll.setObjectName("settingsScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content = QWidget()
-        content.setObjectName("settingsContent")
-        content.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self._settings_content = content
-        form = QVBoxLayout(content)
-        padding = theme.D["space_20"]
-        form.setContentsMargins(padding, padding, padding, padding)
-        form.setSpacing(0)
+    def _build_pages(self) -> None:
         s = self._settings
 
         self.mirror_onboarding_card = _SettingsCard()
@@ -856,47 +878,43 @@ class MainWindow(QMainWindow):
         onboarding_actions = QHBoxLayout()
         onboarding_actions.setContentsMargins(0, 0, 0, 0)
         onboarding_actions.setSpacing(theme.D["space_8"])
+        # Compact buttons at the right edge: stretched across the wide overview
+        # page they read as three banners instead of one question.
+        onboarding_actions.addStretch(1)
         self.mirror_onboarding_preview_button = QPushButton("預覽")
         self.mirror_onboarding_preview_button.setObjectName("secondaryButton")
         self.mirror_onboarding_preview_button.clicked.connect(self._preview_mirror)
+        self.mirror_onboarding_preview_button.setMinimumWidth(theme.PRIMARY_BUTTON_MIN_WIDTH)
         onboarding_actions.addWidget(self.mirror_onboarding_preview_button)
         self.mirror_onboarding_decline_button = QPushButton("先不要")
         self.mirror_onboarding_decline_button.setObjectName("secondaryButton")
         self.mirror_onboarding_decline_button.clicked.connect(
             lambda: self._complete_mirror_onboarding(False)
         )
+        self.mirror_onboarding_decline_button.setMinimumWidth(theme.PRIMARY_BUTTON_MIN_WIDTH)
         onboarding_actions.addWidget(self.mirror_onboarding_decline_button)
         self.mirror_onboarding_enable_button = QPushButton("開啟")
         self.mirror_onboarding_enable_button.setObjectName("primary")
         self.mirror_onboarding_enable_button.clicked.connect(
             lambda: self._complete_mirror_onboarding(True)
         )
+        self.mirror_onboarding_enable_button.setMinimumWidth(theme.PRIMARY_BUTTON_MIN_WIDTH)
         onboarding_actions.addWidget(self.mirror_onboarding_enable_button)
         onboarding_layout.addLayout(onboarding_actions)
         self.mirror_onboarding_card.add_row(onboarding_content)
         self.mirror_onboarding_card.hide()
-        form.addWidget(self.mirror_onboarding_card)
+        # First-run question: on the page a new user lands on, above the picture.
+        self._onboarding_holder = QWidget()
+        holder_layout = QVBoxLayout(self._onboarding_holder)
+        holder_layout.setContentsMargins(0, 0, 0, theme.D["space_12"])
+        holder_layout.addWidget(self.mirror_onboarding_card)
+        self._onboarding_holder.hide()
+        self._monitor_layout.insertWidget(0, self._onboarding_holder)
 
-        # Testers found one long list of ~35 settings overwhelming. Everyday
-        # choices stay on top; everything else waits behind 「進階設定」.
-        basic_sections: dict[str, _SettingsCard] = {}
-        advanced_sections: list[tuple[str, _SettingsCard]] = []
+        sections: dict[str, _SettingsCard] = {}
 
-        def add_section(title: str, card: _SettingsCard, *, advanced: bool = True) -> None:
-            if advanced:
-                advanced_sections.append((title, card))
-            else:
-                basic_sections[title] = card
-
-        def place_sections(
-            layout: QVBoxLayout, sections: list[tuple[str, _SettingsCard]], *, first: bool
-        ) -> None:
-            for index, (title, card) in enumerate(sections):
-                top = first and index == 0
-                layout.addSpacing(theme.D["section_first_top"] if top else theme.D["section_gap"])
-                layout.addWidget(_section(title))
-                layout.addSpacing(theme.D["space_8"])
-                layout.addWidget(card)
+        def add_section(title: str, card: _SettingsCard) -> None:
+            sections[title] = card
 
         discreet = _SettingsCard()
         self.discreet = Switch()
@@ -963,6 +981,123 @@ class MainWindow(QMainWindow):
         discreet.add_row(self.discreet_screen_detail)
         self.screen_catalog.changed.connect(self._refresh_screen_ui)
         add_section("低調模式", discreet)
+
+        disguise = _SettingsCard()
+        self.disguise = Switch()
+        self.disguise.setChecked(s.disguise)
+        self.disguise.toggled.connect(lambda value: self._update(disguise=bool(value)))
+        self.disguise_row = disguise.add_row(
+            _setting_row(
+                "偽裝成系統狀態小工具",
+                self.disguise,
+                "名稱與圖示換成「系統狀態」，桌面只留一個顯示時間、CPU 與記憶體的小泡。"
+                "會一併開啟低調模式，並由小泡的燈號取代角落小點或細線",
+            )
+        )
+        self._legend_labels: dict[Status, QLabel] = {}
+        legend = QWidget()
+        legend_layout = QGridLayout(legend)
+        legend_layout.setContentsMargins(0, 0, 0, 0)
+        legend_layout.setHorizontalSpacing(theme.D["space_16"])
+        legend_layout.setVerticalSpacing(theme.D["space_6"])
+        for index, (status, text) in enumerate(_LED_LEGEND):
+            entry = QWidget()
+            entry_layout = QHBoxLayout(entry)
+            entry_layout.setContentsMargins(0, 0, 0, 0)
+            entry_layout.setSpacing(theme.D["space_8"])
+            dot = QLabel()
+            dot.setPixmap(theme.dot_pixmap(theme.BUBBLE_LED[status]))
+            dot.setFixedSize(theme.D["dot"], theme.D["dot"])
+            entry_layout.addWidget(dot)
+            legend_label = QLabel(text)
+            self._legend_labels[status] = legend_label
+            entry_layout.addWidget(legend_label, 1)
+            legend_layout.addWidget(entry, index // 2, index % 2)
+        self.disguise_legend_row = disguise.add_row(
+            _setting_row(
+                "小泡左側的燈號就是提醒",
+                legend,
+                "旁人看起來只是系統負載的燈號，只有你知道它的意思",
+                stacked=True,
+            )
+        )
+        self.bubble_preview_button = QPushButton("預覽燈號")
+        self.bubble_preview_button.setObjectName("secondaryButton")
+        self.bubble_preview_button.setFixedHeight(theme.D["control_height"])
+        self.bubble_preview_button.clicked.connect(self._run_bubble_preview)
+        # A copy of the bubble right here: the real one may sit on another
+        # screen, and a preview nobody sees reads as a button that does nothing.
+        preview = QWidget()
+        preview_layout = QHBoxLayout(preview)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(theme.D["space_12"])
+        self.bubble_sample = StatusBubble(embedded_in=preview)
+        self.bubble_sample.set_status(Status.CLEAR)
+        self.bubble_sample.on_demo_step = self._show_demo_step
+        preview_layout.addWidget(self.bubble_sample)
+        preview_layout.addWidget(self.bubble_preview_button)
+        preview_layout.addStretch(1)
+        self.bubble_preview_row = disguise.add_row(
+            _setting_row(
+                "先看一遍燈號怎麼變",
+                preview,
+                "這裡與桌面上的小泡會一起依序亮橘、紅、灰，再回到綠燈",
+                stacked=True,
+            )
+        )
+        self.bubble_usage_row = disguise.add_row(
+            _setting_row(
+                "操作方式",
+                QWidget(),
+                "按一下展開詳細數據，按兩下短暫查看鏡頭畫面，右鍵開啟選單，可拖曳到任何位置",
+            )
+        )
+        self.disguise_limit_row = disguise.add_row(
+            _setting_row(
+                "無法隱藏的部分",
+                QWidget(),
+                "攝影機的指示燈由硬體控制，程式無法關閉；"
+                "開始功能表與已安裝的應用程式清單中仍是原本的名稱",
+            )
+        )
+        add_section("偽裝", disguise)
+
+        scenery = _SettingsCard()
+        self.scenery = Switch()
+        self.scenery.setChecked(s.scenery)
+        self.scenery.toggled.connect(lambda value: self._update(scenery=bool(value)))
+        self.scenery_row = scenery.add_row(
+            _setting_row(
+                "桌面佈景",
+                self.scenery,
+                "桌面放一塊小面板，後方每個人是一顆浮動的光球。不顯示鏡頭畫面，"
+                "旁人看起來只是裝飾。會一併開啟低調模式",
+            )
+        )
+        sample = QWidget()
+        sample_layout = QHBoxLayout(sample)
+        sample_layout.setContentsMargins(0, 0, 0, 0)
+        sample_layout.setSpacing(theme.D["space_12"])
+        self.scenery_sample = SceneryStrip(embedded_in=sample)
+        self.scenery_sample.set_scene((), Status.CLEAR)
+        sample_layout.addWidget(self.scenery_sample)
+        self.scenery_preview_button = QPushButton("預覽")
+        self.scenery_preview_button.setObjectName("secondaryButton")
+        self.scenery_preview_button.setFixedHeight(theme.D["control_height"])
+        self.scenery_preview_button.clicked.connect(self._run_scenery_preview)
+        sample_layout.addWidget(self.scenery_preview_button, 0, Qt.AlignmentFlag.AlignBottom)
+        sample_layout.addStretch(1)
+        self.scenery_sample_row = scenery.add_row(
+            _setting_row(
+                "怎麼看這個畫面",
+                sample,
+                "底部中間的小燈是你。光球在左邊就是人在你左後方，越大、越靠近小燈就越近；"
+                "灰色是遠處或還在確認，藍色是經過或靜止，橘色在你附近移動，紅色正朝你走來。"
+                "暫停時整塊變暗",
+                stacked=True,
+            )
+        )
+        add_section("桌面佈景", scenery)
 
         detection = _SettingsCard()
         self.sensitivity = SegmentedControl(_SENSITIVITY, s.sensitivity)
@@ -1053,7 +1188,7 @@ class MainWindow(QMainWindow):
                 "只有獨占攝影機時才會暫停監看",
             )
         )
-        add_section("偵測", detection, advanced=False)
+        add_section("偵測", detection)
         add_section("偵測細節", detection_more)
 
         guard = _SettingsCard()
@@ -1112,7 +1247,7 @@ class MainWindow(QMainWindow):
         self.away_guard_detail_row = guard.add_row(
             _setting_row("離座紀錄", self.open_visits_button, dependent=True)
         )
-        add_section("離座看守", guard, advanced=False)
+        add_section("離座看守", guard)
 
         yourself = _SettingsCard()
         self.exclude_self = Switch()
@@ -1197,7 +1332,7 @@ class MainWindow(QMainWindow):
         self.sound.toggled.connect(lambda value: self._update(sound=bool(value)))
         self.sound_row = alerts.add_row(_setting_row("提示音", self.sound, "低調模式開啟中"))
         self.sound_notice = _required_hint(self.sound_row)
-        add_section("提醒方式", alerts, advanced=False)
+        add_section("提醒方式", alerts)
         evade = _SettingsCard()
         self.action = _combo(_ACTIONS, s.action)
         self.action.currentIndexChanged.connect(self._action_changed)
@@ -1303,7 +1438,15 @@ class MainWindow(QMainWindow):
             self.autostart.setChecked(get_autostart())
             self.autostart.toggled.connect(self._toggle_autostart)
             general.add_row(_setting_row("開機自動啟動", self.autostart))
-            add_section("一般", general, advanced=False)
+            add_section("一般", general)
+        self.replay_tour_button = QPushButton("再看一次")
+        self.replay_tour_button.setObjectName("secondaryButton")
+        self.replay_tour_button.setFixedHeight(theme.D["control_height"])
+        self.replay_tour_button.clicked.connect(self.start_tour)
+        self.replay_tour_row = general.add_row(
+            _setting_row("新手教學", self.replay_tour_button, "一分鐘帶你看過主要功能")
+        )
+        add_section("一般", general)
         shortcuts = _SettingsCard()
         system = _SettingsCard()
         self.hotkey = QKeySequenceEdit(QKeySequence(s.mirror_hotkey))
@@ -1505,39 +1648,6 @@ class MainWindow(QMainWindow):
         self._set_dependency(self.schedule_days_row, s.schedule_enabled)
         add_section("監看時段", schedule)
 
-        basic_order = ("提醒方式", "偵測", "離座看守", "一般")
-        place_sections(
-            form,
-            [(title, basic_sections[title]) for title in basic_order if title in basic_sections],
-            first=True,
-        )
-        # The rest is one folded list: every group's name and what is inside it
-        # stay visible, and one click opens a single group. Opened all at once
-        # behind one 「顯示進階設定」 button they made a page about 3,400 px long.
-        form.addSpacing(theme.D["section_gap"])
-        form.addWidget(_section("進階設定"))
-        form.addSpacing(theme.D["space_8"])
-        self.advanced_list = QFrame()
-        self.advanced_list.setObjectName("settingsCard")
-        list_layout = QVBoxLayout(self.advanced_list)
-        list_layout.setContentsMargins(0, 0, 0, 0)
-        list_layout.setSpacing(0)
-        self.settings_groups: dict[str, _SettingsGroup] = {}
-        for index, (title, card) in enumerate(advanced_sections):
-            if index:
-                list_layout.addWidget(_divider())
-            group = _SettingsGroup(title, _GROUP_SUMMARIES.get(title, ""), card)
-            group.header.toggled.connect(
-                lambda expanded, group=group: self._settings_group_toggled(group, expanded)
-            )
-            list_layout.addWidget(group)
-            self.settings_groups[title] = group
-        if self.settings_groups:
-            # Its tinted body meets the card's rounded bottom edge: round it too.
-            list(self.settings_groups.values())[-1].body.setProperty("last", True)
-        form.addWidget(self.advanced_list)
-
-        form.addStretch(1)
         footer = QWidget()
         footer.setObjectName("privacyFooter")
         footer_layout = QHBoxLayout(footer)
@@ -1559,168 +1669,254 @@ class MainWindow(QMainWindow):
         self.version_label = _hint(f"版本 {self._display_version}")
         footer_copy.addWidget(self.version_label)
         footer_layout.addLayout(footer_copy, 1)
-        form.addWidget(footer)
+
+        self._wheel_guard: SettingsWheelGuard | None = None
+        for key, title, _glyph, lead, names in _PAGES[1:]:
+            self._add_page(
+                key,
+                self._settings_page(
+                    key,
+                    title,
+                    lead,
+                    [(name, sections[name]) for name in names if name in sections],
+                    footer=footer if key == "system" else None,
+                ),
+            )
+
+    def _settings_page(
+        self,
+        key: str,
+        title: str,
+        lead: str,
+        cards: list[tuple[str, _SettingsCard]],
+        *,
+        footer: QWidget | None,
+    ) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        content.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        outer = QHBoxLayout(content)
+        outer.setContentsMargins(
+            theme.D["page_h_padding"],
+            theme.D["main_v_padding"],
+            theme.D["page_h_padding"],
+            theme.D["space_24"],
+        )
+        outer.setSpacing(0)
+        column = QWidget()
+        column.setMaximumWidth(theme.D["page_max_width"])
+        form = QVBoxLayout(column)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(0)
+        heading = QLabel(title)
+        heading.setObjectName("pageTitle")
+        heading.setFixedHeight(theme.D["toolbar_height"])
+        form.addWidget(heading)
+        lead_label = QLabel(lead)
+        lead_label.setObjectName("pageLead")
+        lead_label.setWordWrap(True)
+        form.addWidget(lead_label)
+        for index, (name, card) in enumerate(cards):
+            form.addSpacing(theme.D["space_20"] if index == 0 else theme.D["section_gap"])
+            form.addWidget(_section(name))
+            form.addSpacing(theme.D["space_8"])
+            form.addWidget(card)
+        form.addStretch(1)
+        if footer is not None:
+            form.addWidget(footer)
+        outer.addWidget(column, 100)
+        outer.addStretch(1)
         scroll.setWidget(content)
-        self._wheel_guard = SettingsWheelGuard(content, scroll)
-        # The onboarding card is visually first; Qt skips its buttons once it is hidden.
-        QWidget.setTabOrder(content, self.mirror_onboarding_preview_button)
-        QWidget.setTabOrder(
-            self.mirror_onboarding_preview_button, self.mirror_onboarding_decline_button
-        )
-        QWidget.setTabOrder(
-            self.mirror_onboarding_decline_button, self.mirror_onboarding_enable_button
-        )
-        QWidget.setTabOrder(self.mirror_onboarding_enable_button, self.sensitivity.buttons[0])
-        QWidget.setTabOrder(self.mirror_screen_combo, self.corner_combo)
-        QWidget.setTabOrder(self.corner_combo, self.mirror_preview_button)
-        wrapper = QVBoxLayout(panel)
-        wrapper.setContentsMargins(0, 0, 0, 0)
-        wrapper.setSpacing(0)
-        self._drawer_header = QWidget()
-        self._drawer_header.setFixedHeight(theme.D["drawer_header_height"])
-        header = QHBoxLayout(self._drawer_header)
-        header.setContentsMargins(theme.D["space_20"], 0, theme.D["space_20"], 0)
-        heading = QLabel("設定")
-        heading.setObjectName("windowTitle")
-        header.addWidget(heading)
-        header.addStretch(1)
-        self.drawer_close_button = IconButton("close", "關閉設定", theme.D["drawer_close_size"])
-        self.drawer_close_button.clicked.connect(self.close_drawer)
-        header.addWidget(self.drawer_close_button)
-        wrapper.addWidget(self._drawer_header)
-        self._drawer_header.hide()
-        wrapper.addWidget(scroll)
-        return panel
+        if self._wheel_guard is None:
+            self._wheel_guard = SettingsWheelGuard(content, scroll)
+            self._wheel_guard.setParent(self)  # lives as long as the window, not one page
+        else:
+            self._wheel_guard.add_page(content, scroll)
+        self._page_scrolls[key] = scroll
+        self._page_columns.append(column)
+        return scroll
+
+    def _apply_tab_order(self) -> None:
+        """Keyboard order follows what each page shows, not creation order.
+
+        Two cards on one page are built interleaved, so creation order would
+        jump between them. Runs once the pages are inside the window: Qt only
+        chains widgets that already share one.
+        """
+
+        for column in self._page_columns:
+            previous: QWidget | None = None
+            for widget in _layout_order(column):
+                if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.focusProxy() is None:
+                    if previous is not None:
+                        QWidget.setTabOrder(previous, widget)
+                    previous = widget
+
+    # ------------------------------------------------------------------ tour
+    def _tour_steps(self) -> list[TourStep]:
+        """The first-run walk-through: what a new user needs, in the order they need it."""
+
+        def card_of(row: QWidget) -> Callable[[], QWidget | None]:
+            return lambda: row.parentWidget()
+
+        return [
+            TourStep(
+                "歡迎使用 Desk Sentry",
+                "它用攝影機幫你看著身後，有人靠近時提醒你。影像只在這台電腦上處理，"
+                "不錄影、不上傳。接下來用一分鐘帶你看一遍。",
+                page="overview",
+            ),
+            TourStep(
+                "這裡會顯示你身後的畫面",
+                "現在是示意圖，教學結束才會換成鏡頭畫面。被框起來、標示「你」的就是你；"
+                "認錯人的時候，直接點一下畫面中的自己。",
+                page="overview",
+                target=lambda: self.mirror,
+            ),
+            TourStep(
+                "這裡看目前的狀態",
+                "綠色是後方淨空，藍色是有人但不用提醒，橘色是後方有人，紅色是有人正朝你走來。"
+                "按一下可以暫停，暫停時會放開攝影機。",
+                page="overview",
+                target=lambda: self.arm_button,
+            ),
+            TourStep(
+                "選擇要怎麼提醒你",
+                "彈出後照鏡、螢幕邊緣閃光、提示音可以各自開關。"
+                "彈出的畫面旁人也看得到，所以預設是關的。",
+                page="alerts",
+                target=card_of(self.show_mirror_row),
+            ),
+            TourStep(
+                "調整多遠算靠近",
+                "覺得太常提醒就調低，漏掉了就調高。要換攝影機也在這一頁。",
+                page="detection",
+                target=lambda: self.sensitivity,
+            ),
+            TourStep(
+                "不想讓旁人看出來的時候",
+                "低調模式不顯示任何畫面。再往下還有「偽裝」和「桌面佈景」，"
+                "可以把程式換成不起眼的小工具。",
+                page="privacy",
+                target=card_of(self.discreet_cue_row),
+            ),
+            TourStep(
+                "關掉視窗，它會繼續看守",
+                "程式會留在工作列右下角的通知區，右鍵圖示可以暫停或結束。"
+                "想再看一次這段教學，到「系統」頁按「再看一次」。",
+                page="overview",
+                target=lambda: self._nav,
+            ),
+        ]
+
+    @property
+    def tour_running(self) -> bool:
+        tour = getattr(self, "tour", None)
+        return tour is not None and tour.running
+
+    def start_tour(self) -> None:
+        if self.tour.running:
+            return
+        self._snapshot_during_tour = None
+        self._status_before_tour = self._last_status
+        self.tour.start()
+        # The live picture is swapped for a drawn one until the tour is over.
+        sample = sample_snapshot()
+        self._last_tracks = ()
+        self._render_status(sample)
+        self.mirror.set_snapshot(sample)
+
+    def _tour_ended(self, completed: bool) -> None:
+        self.show_page("overview")
+        held, self._snapshot_during_tour = self._snapshot_during_tour, None
+        self.show_snapshot(held if held is not None else Snapshot(self._status_before_tour))
+        if not self._settings.tour_done:
+            self._update(tour_done=True)
+        if self.on_tour_finished is not None:
+            self.on_tour_finished(completed)
+
+    # ------------------------------------------------------------ navigation
+    @property
+    def current_page(self) -> str:
+        return self._page_keys[self._pages.currentIndex()]
+
+    def show_page(self, key: str) -> None:
+        changed = self._pages.currentIndex() != self._page_keys.index(key)
+        self._pages.setCurrentIndex(self._page_keys.index(key))
+        self.nav_buttons[key].setChecked(True)
+        if changed and self.on_page_changed is not None:
+            self.on_page_changed(key)
+
+    def page_root(self, key: str | None = None) -> QWidget:
+        """The focusable background of a page (the current one by default)."""
+
+        key = key or self.current_page
+        scroll = self._page_scrolls.get(key)
+        content = scroll.widget() if scroll is not None else None
+        return content if content is not None else self._main
+
+    def page_of(self, widget: QWidget) -> str | None:
+        """The page a control lives on, or None when it is not on any page."""
+
+        cursor: QWidget | None = widget
+        while cursor is not None:
+            index = self._pages.indexOf(cursor)
+            if index >= 0:
+                return self._page_keys[index]
+            cursor = cursor.parentWidget()
+        return None
+
+    def reveal(self, widget: QWidget) -> None:
+        """Open the page a control is on and scroll it into view."""
+
+        key = self.page_of(widget)
+        if key is None:
+            return
+        self.show_page(key)
+        scroll = self._page_scrolls.get(key)
+        if scroll is not None:
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            scroll.ensureWidgetVisible(widget)
+
+    def settings_scroll(self, key: str | None = None) -> QScrollArea:
+        """The scroll area of a settings page (the current one by default)."""
+
+        key = key or self.current_page
+        return self._page_scrolls.get(key) or self._page_scrolls["alerts"]
+
+    @property
+    def disguised(self) -> bool:
+        return self._settings.discreet and self._settings.disguise
 
     # ---------------------------------------------------------- responsive UI
-    @property
-    def drawer_open(self) -> bool:
-        return self._drawer_open
-
-    def _toggle_drawer(self) -> None:
-        self.close_drawer() if self._drawer_open else self.open_drawer()
-
-    def open_drawer(self) -> None:
-        if not self._narrow or self._drawer_open:
-            return
-        self._drawer_open = True
-        self._animate_drawer(opening=True)
-        self._settings_content.setFocus(Qt.FocusReason.OtherFocusReason)
-
-    def close_drawer(self) -> None:
-        if not self._drawer_open:
-            return
-        self._drawer_open = False
-        self._animate_drawer(opening=False)
-
-    def _animate_drawer(self, *, opening: bool) -> None:
-        if self._drawer_animation is not None:
-            self._drawer_animation.stop()
-            self._drawer_animation.deleteLater()
-            self._drawer_animation = None
-        width = theme.D["settings_width"]
-        shown_x = max(0, self._root.width() - width)
-        hidden_x = self._root.width()
-        start_x = self._panel.x() if self._panel.isVisible() else hidden_x
-        self._panel.setGeometry(start_x, 0, width, self._root.height())
-        self._scrim.setGeometry(self._root.rect())
-        if not self._scrim.isVisible():
-            self._scrim_effect.setOpacity(0.0)
-        self._scrim.show()
-        self._panel.show()
-        self._scrim.raise_()
-        self._panel.raise_()
-        if not motion.animations_enabled():
-            self._panel.move(shown_x if opening else hidden_x, 0)
-            self._scrim_effect.setOpacity(1.0 if opening else 0.0)
-            if not opening:
-                self._panel.hide()
-                self._scrim.hide()
-            return
-        panel_animation = QPropertyAnimation(self._panel, b"pos", self)
-        panel_animation.setDuration(theme.D["drawer_duration"])
-        panel_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        panel_animation.setStartValue(self._panel.pos())
-        panel_animation.setEndValue(QPoint(shown_x if opening else hidden_x, 0))
-        scrim_animation = QPropertyAnimation(self._scrim_effect, b"opacity", self)
-        scrim_animation.setDuration(theme.D["drawer_duration"])
-        scrim_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        scrim_animation.setStartValue(self._scrim_effect.opacity())
-        scrim_animation.setEndValue(1.0 if opening else 0.0)
-        group = QParallelAnimationGroup(self)
-        group.addAnimation(panel_animation)
-        group.addAnimation(scrim_animation)
-        group.finished.connect(lambda: self._drawer_animation_finished(group, opening))
-        self._drawer_animation = group
-        group.start()
-
-    def _drawer_animation_finished(self, group: QParallelAnimationGroup, opening: bool) -> None:
-        if self._drawer_animation is group:
-            self._drawer_animation = None
-        group.deleteLater()
-        if not opening and not self._drawer_open:
-            self._panel.hide()
-            self._scrim.hide()
-
     def _sync_responsive_layout(self, *, force: bool = False) -> None:
-        narrow = self.width() < theme.D["drawer_threshold"]
+        # The rail keeps only its icons in a narrow window, and always while
+        # disguised: page names such as 「偵測」 would give the program away.
+        narrow = self.width() < theme.D["nav_collapse_width"] or self.disguised
         if not force and narrow == self._narrow:
-            if narrow:
-                self._scrim.setGeometry(self._root.rect())
-                width = theme.D["settings_width"]
-                target_x = (
-                    max(0, self._root.width() - width) if self._drawer_open else self._root.width()
-                )
-                self._panel.resize(width, self._root.height())
-                if self._drawer_animation is None:
-                    self._panel.move(target_x, 0)
-                else:
-                    for animation in self._drawer_animation.findChildren(QPropertyAnimation):
-                        if animation.targetObject() is self._panel:
-                            animation.setEndValue(QPoint(target_x, 0))
             return
         self._narrow = narrow
-        self.settings_button.setVisible(narrow)
-        self._drawer_header.setVisible(narrow)
-        if self._drawer_animation is not None:
-            self._drawer_animation.stop()
-            self._drawer_animation.deleteLater()
-            self._drawer_animation = None
-        if narrow:
-            self._outer.removeWidget(self._panel)
-            self._panel.setParent(self._root)
-            self._scrim.setGeometry(self._root.rect())
-            self._panel.setGeometry(
-                self._root.width(), 0, theme.D["settings_width"], self._root.height()
-            )
-            self._panel.hide()
-            self._scrim.hide()
-            self._drawer_open = False
-        else:
-            self._drawer_open = False
-            self._scrim.hide()
-            self._panel.hide()
-            self._panel.setParent(self._root)
-            if self._outer.indexOf(self._panel) < 0:
-                self._outer.addWidget(self._panel)
-            self._panel.show()
+        self._nav.setFixedWidth(theme.D["nav_rail_width" if narrow else "nav_width"])
+        self._toolbar_title.setVisible(not narrow)
+        for button in self.nav_buttons.values():
+            label = str(button.property("navLabel"))
+            button.setText("" if narrow else label)
+            button.setToolTip(label if narrow and not self.disguised else "")
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
-        if hasattr(self, "_panel"):
+        if hasattr(self, "_nav"):
             self._sync_responsive_layout()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
-        self._settings_content.setFocus(Qt.FocusReason.OtherFocusReason)
+        # Focus rests on the page itself, never on a control a stray key edits.
+        self.page_root().setFocus(Qt.FocusReason.OtherFocusReason)
         self._sync_mirror_onboarding_visibility()
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API
-        if event.key() == Qt.Key.Key_Escape and self._drawer_open:
-            self.close_drawer()
-            event.accept()
-            return
-        super().keyPressEvent(event)
 
     # ---------------------------------------------------------------- state
     @property
@@ -1738,6 +1934,12 @@ class MainWindow(QMainWindow):
         # an away feature on without it used to do nothing, silently.
         if changes.get("away_guard") is True or changes.get("away_action", "none") != "none":
             changes = {**changes, "exclude_self": True}
+        # The disguise is a layer on discreet mode: switching it on brings
+        # discreet mode with it, and leaving discreet mode drops the disguise.
+        if changes.get("disguise") is True or changes.get("scenery") is True:
+            changes = {**changes, "discreet": True}
+        elif changes.get("discreet") is False:
+            changes = {**changes, "disguise": False, "scenery": False}
         previous_screen = self._settings.mirror_screen
         self._settings = replace(self._settings, **changes).normalized()  # type: ignore[arg-type]
         if "show_mirror" in changes:
@@ -2123,55 +2325,87 @@ class MainWindow(QMainWindow):
             self._has_frame = False
             self._info_row.hide()
 
-        icon = (
-            theme.app_icon() if discreet else theme.app_icon(theme.STATUS_COLOR[self._last_status])
+        disguised = self.disguised
+        for switch, enabled in (
+            (self.disguise, self._settings.disguise),
+            (self.scenery, self._settings.scenery),
+        ):
+            if switch.isChecked() != enabled:
+                switch.blockSignals(True)
+                switch.setChecked(enabled)
+                switch.blockSignals(False)
+        self._monitor_block.setVisible(not disguised)
+        self.system_panel.setVisible(disguised)
+        self.history_button.setVisible(not disguised)
+        self.compact_button.setVisible(not disguised)
+        self.arm_button.set_disguised(disguised)
+        self._overview_title.setText(theme.DISGUISE_NAME if disguised else "總覽")
+        self.leave_discreet_button.setText("切換回完整介面" if disguised else "關閉低調模式")
+        self.leave_discreet_button.setToolTip(
+            "關閉偽裝與低調模式，恢復原本的畫面與提醒"
+            if disguised
+            else "恢復顯示攝影機畫面與一般提醒"
         )
+        self._apply_identity()
+        self._sync_responsive_layout(force=True)
+
+    def _run_scenery_preview(self) -> None:
+        if self.scenery_sample.scene_demo_running:
+            return
+        self.scenery_preview_button.setEnabled(False)
+        self.scenery_preview_button.setText("預覽中…")
+
+        def finished() -> None:
+            self.scenery_preview_button.setEnabled(True)
+            self.scenery_preview_button.setText("預覽")
+
+        self.scenery_sample.demo(on_finished=finished)
+
+    def _run_bubble_preview(self) -> None:
+        if self.bubble_sample.demo_running:
+            return
+        self.bubble_preview_button.setEnabled(False)
+        self.bubble_preview_button.setText("預覽中…")
+        self.bubble_sample.demo()
+        if self.on_preview_bubble is not None:
+            self.on_preview_bubble()
+
+    def _show_demo_step(self, status: Status | None) -> None:
+        """Point at the legend line for the colour now showing; None ends the demo."""
+
+        for legend_status, label in self._legend_labels.items():
+            current = (
+                status is not None and theme.BUBBLE_LED[legend_status] == (theme.BUBBLE_LED[status])
+            )
+            label.setStyleSheet(
+                f"color: {theme.TEXT}; font-weight: 600;"
+                if current
+                else f"color: {theme.TEXT_2 if status is not None else theme.TEXT};"
+            )
+        if status is None:
+            self.bubble_preview_button.setEnabled(True)
+            self.bubble_preview_button.setText("預覽燈號")
+
+    def _identity_icon(self) -> QIcon:
+        if self.disguised:
+            return theme.monitor_icon()
+        if self._settings.discreet:
+            return theme.app_icon()
+        return theme.app_icon(theme.STATUS_COLOR[self._last_status])
+
+    def _apply_identity(self) -> None:
+        icon = self._identity_icon()
         self._app_icon.setPixmap(icon.pixmap(theme.D["toolbar_icon"], theme.D["toolbar_icon"]))
         self.setWindowIcon(icon)
-        self.setWindowTitle("Desk Sentry 後照鏡")
-        self._toolbar_title.setVisible(True)
-
-    def expand_settings_group(self, title: str, expanded: bool = True) -> None:
-        """Open (or fold) one 進階設定 group by its section title."""
-
-        self.settings_groups[title].set_expanded(expanded)
-
-    def expand_all_settings_groups(self, expanded: bool = True) -> None:
-        for group in self.settings_groups.values():
-            group.set_expanded(expanded)
-
-    def _settings_group_toggled(self, group: _SettingsGroup, expanded: bool) -> None:
-        if expanded:
-            # After the layout has grown: bring the opened group into view.
-            QTimer.singleShot(0, self, lambda: self._scroll_group_into_view(group))
-
-    def _scroll_group_into_view(self, group: _SettingsGroup) -> None:
-        """Show as much of an opened group as fits, its header first.
-
-        Not ensureWidgetVisible: for a group taller than the viewport (快捷鍵
-        in the narrow drawer) it centres the group and scrolls the header away.
-        """
-
-        # The relayout (and the scroll area's resize of its page) may still be
-        # posted: run it so the positions and the scroll range are current.
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-        bar = self._settings_scroll.verticalScrollBar()
-        viewport = self._settings_scroll.viewport().height()
-        top = group.mapTo(self._settings_content, QPoint(0, 0)).y()
-        bottom = top + group.height()
-        margin = theme.D["space_8"]
-        if group.height() + 2 * margin > viewport or top - margin < bar.value():
-            target = top - margin  # header first; the rest scrolls below it
-        elif bottom + margin > bar.value() + viewport:
-            target = bottom + margin - viewport  # just enough to show its end
-        else:
-            return
-        bar.setValue(max(bar.minimum(), min(bar.maximum(), target)))
+        self.setWindowTitle(theme.DISGUISE_NAME if self.disguised else "Desk Sentry 後照鏡")
+        self._toolbar_title.setText(theme.DISGUISE_NAME if self.disguised else theme.APP_NAME)
 
     def _sync_mirror_onboarding_visibility(self) -> None:
-        self.mirror_onboarding_card.setVisible(
+        wanted = (
             self.isVisible() and not self._settings.discreet and not self._settings.mirror_onboarded
         )
+        self._onboarding_holder.setVisible(wanted)
+        self.mirror_onboarding_card.setVisible(wanted)
 
     def _preview_mirror(self) -> None:
         if self.on_preview_mirror is not None:
@@ -2519,7 +2753,13 @@ class MainWindow(QMainWindow):
         # Sharing an installation/config with a release must not make a dev
         # build offer a saved automatic result. Manual dev results have their
         # own persisted status; keep the original release record intact.
-        if "+" in self._display_version and status in ("available", "latest", "ignored"):
+        if "+" in self._display_version and status in (
+            "available",
+            "latest",
+            "ignored",
+            "cooling",
+            "incomplete",
+        ):
             return "never"
         return status
 
@@ -2545,6 +2785,11 @@ class MainWindow(QMainWindow):
             text = f"有新版 {version}"
         elif status == "ignored":
             text = f"已略過 {version}" + (f" · {stamp}" if stamp else "")
+        elif status == "cooling":
+            # Say why nothing is offered yet, or a manual check looks broken.
+            text = f"新版 {version} 剛發佈，滿 3 天確認穩定後再提醒"
+        elif status == "incomplete":
+            text = f"新版 {version} 的檔案不完整，暫不提供"
         elif status == "error":
             text = "無法連線 GitHub，稍後再試"
         elif status == "development":
@@ -2639,6 +2884,10 @@ class MainWindow(QMainWindow):
         )
 
     def show_snapshot(self, snap: Snapshot) -> None:
+        if self.tour_running:
+            # Kept for the moment the tour ends; meanwhile the illustration stays.
+            self._snapshot_during_tour = snap
+            return
         if self._settings.discreet:
             snap = replace(
                 snap,
@@ -2671,11 +2920,7 @@ class MainWindow(QMainWindow):
             detail = f"{snap.intruders} 人在你身後移動"
         self._status_title.setText(title)
         self._status_detail.setText(detail)
-        icon = (
-            theme.app_icon()
-            if self._settings.discreet
-            else theme.app_icon(theme.STATUS_COLOR[snap.status])
-        )
+        icon = self._identity_icon()
         self._app_icon.setPixmap(icon.pixmap(theme.D["toolbar_icon"], theme.D["toolbar_icon"]))
         self.setWindowIcon(icon)
         self.arm_button.set_status(snap.status)
@@ -2691,6 +2936,37 @@ class MainWindow(QMainWindow):
             self._stats.setText("—")
         else:
             self._stats.setText(f"{snap.camera_fps:0.1f} fps · {snap.latency_ms:0.0f} ms")
+
+    def _restore_geometry(self, saved: tuple[int, int, int, int] | None) -> None:
+        """Reopen where the user left the window, if that screen still exists."""
+
+        if saved is None:
+            return
+        rect = QRect(*saved)
+        # Enough of the title bar must be reachable to drag the window back.
+        grip = QRect(rect.x() + 40, rect.y(), max(1, rect.width() - 80), 30)
+        if any(s.availableGeometry().intersects(grip) for s in QGuiApplication.screens()):
+            self.setGeometry(rect)
+
+    def nativeEvent(  # noqa: N802 - Qt API
+        self, event_type: QByteArray | bytes | bytearray | memoryview, message: int, /
+    ) -> object:
+        # Only a move or resize the user finished (not one made by code) is
+        # remembered, and only then do the floating widgets follow the window.
+        if message and event_type == b"windows_generic_MSG":
+            packet = wintypes.MSG.from_address(int(message))
+            if packet.message == _WM_EXITSIZEMOVE:
+                QTimer.singleShot(0, self, self._user_moved)
+        return False, 0
+
+    def _user_moved(self) -> None:
+        if self.isVisible() and not (self.isMinimized() or self.isMaximized()):
+            g = self.geometry()
+            geometry = (g.x(), g.y(), g.width(), g.height())
+            if geometry != self._settings.window_geometry:
+                self._update(window_geometry=geometry)
+        if self.on_user_moved is not None:
+            self.on_user_moved()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
         if self.allow_close:

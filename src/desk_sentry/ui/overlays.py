@@ -234,6 +234,7 @@ class MirrorPopup(QWidget):
                 self._update_preview_frame(snap)
                 return
             self._close_preview()
+        self._source_label.setVisible(True)  # a real alert always says who is asking
         if snap.alert_started and self._clock() >= self._dismissed_until:
             self._dismissed = False
         if alerting:
@@ -273,10 +274,15 @@ class MirrorPopup(QWidget):
         if self.isVisible():
             self._view.set_snapshot(snap)
 
-    def preview(self, snap: Snapshot | None = None) -> None:
-        """Show a short-lived sample without changing alert dismissal state."""
+    def preview(self, snap: Snapshot | None = None, *, show_source: bool = True) -> None:
+        """Show a short-lived sample without changing alert dismissal state.
+
+        ``show_source=False`` drops the app name from the header: a peek while
+        disguised must not label the picture.
+        """
 
         self.previewing = True
+        self._source_label.setVisible(show_source)
         self._dot.setPixmap(theme.dot_pixmap(theme.STATUS_COLOR[Status.PAUSED]))
         self._title.setText("預覽")
         self._title.setStyleSheet(

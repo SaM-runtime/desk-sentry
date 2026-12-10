@@ -3,7 +3,6 @@
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint
 from pytestqt.qtbot import QtBot
 
 from desk_sentry.config import Settings
@@ -21,47 +20,40 @@ def _window(qtbot: QtBot, settings: Settings, seen: list[Settings]) -> MainWindo
     return window
 
 
-_GROUPS = [
-    "低調模式",
-    "偵測細節",
-    "你自己",
-    "閃避",
-    "離座時自動動作",
-    "認得的人",
-    "快捷鍵",
-    "系統",
-    "監看時段",
-]
+_PAGES = {
+    "alerts": ("show_mirror", "edge_flash", "sound"),
+    "detection": ("sensitivity", "camera", "far_passersby", "exclude_self", "unknown_level"),
+    "away": ("away_guard", "away_action"),
+    "privacy": ("discreet", "disguise"),
+    "actions": ("action", "hide_hotkey", "schedule_enabled"),
+    "system": ("pause_when_locked", "diagnostics", "update_check"),
+}
 
 
-def test_advanced_settings_start_folded_and_open_one_group_per_click(qtbot: QtBot) -> None:
+def test_settings_are_split_into_named_pages_one_click_away(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(), [])
-    # Everyday choices are on screen without expanding anything.
-    for control in (window.sensitivity, window.show_mirror, window.away_guard, window.camera):
-        assert control.isVisibleTo(window)
-    # Rarely used ones wait in folded groups, whose names and contents stay listed.
-    for control in (window.discreet, window.action, window.hide_hotkey, window.schedule_enabled):
-        assert not control.isVisibleTo(window)
-    assert list(window.settings_groups) == _GROUPS
-    for group in window.settings_groups.values():
-        assert group.header.isVisibleTo(window) and group.summary.text()
-        assert not group.expanded
-
-    shortcuts = window.settings_groups["快捷鍵"]
-    shortcuts.header.click()
-    assert shortcuts.expanded and window.hide_hotkey.isVisibleTo(window)
-    assert not window.discreet.isVisibleTo(window)  # only the clicked group opens
-    shortcuts.header.click()
-    assert not shortcuts.expanded and not window.hide_hotkey.isVisibleTo(window)
+    assert list(window.nav_buttons) == ["overview", *_PAGES]
+    # The first page is the picture itself: no settings to wade through.
+    assert window.current_page == "overview" and window.mirror.isVisible()
+    for names in _PAGES.values():
+        assert not any(getattr(window, name).isVisibleTo(window) for name in names)
+    for key, names in _PAGES.items():
+        window.nav_buttons[key].click()
+        for name in names:
+            assert window.page_of(getattr(window, name)) == key
+            assert getattr(window, name).isVisibleTo(window), name
+        # Only the chosen page is open.
+        others = [n for other, group in _PAGES.items() if other != key for n in group]
+        assert not any(getattr(window, name).isVisibleTo(window) for name in others)
 
 
-def test_folded_settings_page_is_a_fraction_of_the_open_one(qtbot: QtBot) -> None:
+def test_no_settings_page_is_a_long_scroll(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(), [])
-    content = window._settings_content
-    folded = content.sizeHint().height()
-    window.expand_all_settings_groups()
-    opened = content.sizeHint().height()
-    assert folded < opened * 0.6
+    # All settings on one page used to be about 3,400 px tall.
+    for key in _PAGES:
+        window.show_page(key)
+        qtbot.wait(10)
+        assert window.page_root().sizeHint().height() < 1500, key
 
 
 def test_every_privacy_switch_starts_off() -> None:
@@ -76,6 +68,7 @@ def test_every_privacy_switch_starts_off() -> None:
 def test_away_guard_options_appear_only_once_the_guard_is_on(qtbot: QtBot) -> None:
     seen: list[Settings] = []
     window = _window(qtbot, Settings(), seen)
+    window.show_page("away")
     rows = (window.away_guard_save_row, window.away_guard_locked_row)
     assert not window.away_guard.isChecked()
     assert all(not row.isVisibleTo(window) for row in rows)
@@ -156,43 +149,3 @@ def test_only_the_locked_switch_keeps_the_guard_watching_while_locked() -> None:
         app._locked = True
         app._apply_monitoring()
         assert app._pause_reason == expected
-
-
-def _header_y(window: MainWindow, title: str) -> int:
-    viewport = window._settings_scroll.viewport()
-    return window.settings_groups[title].header.mapTo(viewport, QPoint(0, 0)).y()
-
-
-def test_a_group_taller_than_the_drawer_opens_with_its_header_at_the_top(
-    qtbot: QtBot,
-) -> None:
-    window = _window(qtbot, Settings(), [])
-    # Narrow window at its minimum height: the drawer cannot fit an open 快捷鍵.
-    window.resize(760, 300)
-    qtbot.wait(50)
-    if window._narrow:
-        window.open_drawer()
-        qtbot.wait(400)
-    window._settings_scroll.verticalScrollBar().setValue(0)
-    group = window.settings_groups["快捷鍵"]
-    group.header.click()
-    qtbot.wait(50)
-    assert group.height() > window._settings_scroll.viewport().height()  # the case under test
-    # Not centred (ensureWidgetVisible's choice for tall widgets): header first.
-    qtbot.waitUntil(lambda: 0 <= _header_y(window, "快捷鍵") <= 24, timeout=2000)
-
-
-def test_a_group_that_fits_is_shown_whole(qtbot: QtBot) -> None:
-    window = _window(qtbot, Settings(), [])
-    window.resize(1200, 640)
-    qtbot.wait(50)
-    viewport = window._settings_scroll.viewport()
-    window._settings_scroll.verticalScrollBar().setValue(0)
-    group = window.settings_groups["監看時段"]  # the last group, below the fold
-    group.header.click()
-
-    def whole() -> bool:
-        top = _header_y(window, "監看時段")
-        return top >= 0 and top + group.height() <= viewport.height()
-
-    qtbot.waitUntil(whole, timeout=2000)

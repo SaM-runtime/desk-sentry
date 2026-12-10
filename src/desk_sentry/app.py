@@ -19,7 +19,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import cast
 
-from PySide6.QtCore import QCoreApplication, QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QRect, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QScreen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
@@ -39,6 +39,7 @@ from desk_sentry.people import Level, PeopleBook
 from desk_sentry.sentry import Role, Status, Zone
 from desk_sentry.stats import AlertStats
 from desk_sentry.ui import theme
+from desk_sentry.ui.bubble import StatusBubble
 from desk_sentry.ui.curtain import CurtainGroup
 from desk_sentry.ui.discreet import DiscreetCue
 from desk_sentry.ui.history import AlertHistory, HistoryItem, HistoryWindow, thumbnail_image
@@ -46,6 +47,7 @@ from desk_sentry.ui.main_window import MainWindow, resolve_mirror_screen
 from desk_sentry.ui.mini_mirror import MiniMirror
 from desk_sentry.ui.overlays import POPUP_ALERT_STATUSES, EdgeFlashGroup, MirrorPopup
 from desk_sentry.ui.people import LabelDialog
+from desk_sentry.ui.scenery import SceneryStrip
 from desk_sentry.ui.visits import VisitWindow, visits_summary
 from desk_sentry.update_check import (
     AvailableRelease,
@@ -70,6 +72,7 @@ _NEW_SETTINGS_OUTSIDE_DIAGNOSTICS = frozenset(
         "away_action",
         "away_minutes",
         "mirror_onboarded",
+        "tour_done",
         "mirror_screen",
         "away_guard",
         "away_guard_save",
@@ -91,6 +94,11 @@ _NEW_SETTINGS_OUTSIDE_DIAGNOSTICS = frozenset(
         "discreet_corner",
         "discreet_screen_mode",
         "discreet_screens",
+        "disguise",
+        "bubble_position",
+        "scenery",
+        "scenery_position",
+        "window_geometry",
         "cover_app",
         "mark_false_hotkey",
         "mark_real_hotkey",
@@ -104,6 +112,12 @@ _NEW_SETTINGS_OUTSIDE_DIAGNOSTICS = frozenset(
         "_extra_settings",
     }
 )
+
+
+def _disguised(settings: Settings) -> bool:
+    """The disguise only exists on top of discreet mode."""
+
+    return settings.discreet and settings.disguise
 
 
 def _diagnostics_settings(settings: Settings) -> dict[str, object]:
@@ -325,6 +339,40 @@ class DeskSentryApp:
         self.window.mirror_screen_changed.connect(self.popup.realign_if_visible)
         self.discreet_cue.catalog.changed.connect(self.popup.realign_if_visible)
         self.mini = MiniMirror()
+        # 系統狀態 bubble: the only surface on screen while disguised.
+        self.bubble = StatusBubble()
+        self.bubble.on_open = self.show_window
+        self.bubble.on_peek = self.peek
+        self.bubble.on_toggle_paused = self.window.toggle_armed
+        self.bubble.on_hide = self._dismiss_bubble
+        self.bubble.on_quit = self.quit
+        self.bubble.on_position = lambda position: self.window.update_settings(
+            bubble_position=position
+        )
+        # 桌面佈景: the people behind the user as small figures, no picture.
+        self.scenery = SceneryStrip()
+        self.scenery.on_open = self.show_window
+        self.scenery.on_peek = self.peek
+        self.scenery.on_toggle_paused = self.window.toggle_armed
+        self.scenery.on_hide = self._dismiss_scenery
+        self.scenery.on_quit = self.quit
+        self.scenery.on_position = lambda position: self.window.update_settings(
+            scenery_position=position
+        )
+        self._scenery_dismissed = False
+        self._bubble_dismissed = False
+        self._bubble_preview_only = False
+        self._peeking = False
+        self._logged_modes = (
+            settings.discreet,
+            _disguised(settings),
+            settings.discreet and settings.scenery,
+        )
+        self.window.on_preview_bubble = self.preview_bubble
+        self.window.on_page_changed = lambda page: self._log_ui("page", page=page)
+        self.window.on_user_moved = self._follow_window
+        self.window.on_tour_finished = lambda completed: self._log_ui("tour", completed=completed)
+        self.bubble.on_expanded = lambda expanded: self._log_ui("bubble_expanded", on=expanded)
         self._curtain_mini_was_visible = False
         self.curtain = CurtainGroup(mirror=self.mini, on_hidden=self._curtain_hidden)
         self.mini.on_expand = self.exit_compact
@@ -396,9 +444,11 @@ class DeskSentryApp:
         self.tray = QSystemTrayIcon(theme.app_icon(), app)
         menu = QMenu()
         menu.setStyleSheet(TRAY_MENU_STYLE)
-        menu.addAction("顯示設定視窗", self.exit_compact)
+        self._open_action = menu.addAction("顯示設定視窗", self.exit_compact)
         self._compact_action = menu.addAction("小鏡子模式", self.enter_compact)
-        menu.addAction("最近提醒", lambda: self.open_history(None))
+        self._bubble_action = menu.addAction("顯示小工具", self._restore_bubble)
+        self._bubble_action.setVisible(False)
+        self._history_action = menu.addAction("最近提醒", lambda: self.open_history(None))
         self._visits_action = menu.addAction("離座紀錄", self.open_visits)
         self._arm_action = menu.addAction("", self.window.toggle_armed)
         self._yield_camera_action = menu.addAction("", self.toggle_camera_yield)
@@ -489,6 +539,11 @@ class DeskSentryApp:
         config.save(settings, self._path)
         self._apply_diagnostics(settings)
         self._log("settings", **_diagnostics_settings(settings))
+        modes = (settings.discreet, _disguised(settings), settings.discreet and settings.scenery)
+        previous_modes = getattr(self, "_logged_modes", None)
+        self._logged_modes = modes
+        if previous_modes is not None and modes != previous_modes:
+            self._log_ui("mode", discreet=modes[0], disguise=modes[1], scenery=modes[2])
         self._apply_monitoring()
         self._apply_popup(settings)
         self._sync_discreet_presentation(settings)
@@ -593,6 +648,7 @@ class DeskSentryApp:
             self._compact_action.setVisible(not settings.discreet)
         if hasattr(self, "_discreet_off_action"):
             self._discreet_off_action.setVisible(settings.discreet)
+        self._sync_bubble(settings)
         previous = self._discreet_active
         if not settings.discreet and not previous:
             return
@@ -611,7 +667,7 @@ class DeskSentryApp:
             self.flash.hide()
             self.engine.preview_wanted = False
             self.discreet_cue.configure(
-                settings.discreet_cue,
+                "none" if self._bubble_is_cue(settings) else settings.discreet_cue,
                 settings.discreet_corner,
                 settings.discreet_screen_mode,
                 settings.discreet_screens,
@@ -629,6 +685,176 @@ class DeskSentryApp:
         self.curtain.set_discreet(settings.discreet)
         if self._history_window is not None:
             self._history_window.set_discreet(settings.discreet)
+
+    # ---------------------------------------------------------------- bubble
+    def _sync_scenery(self, settings: Settings) -> None:
+        scenery = getattr(self, "scenery", None)
+        if scenery is None:
+            return
+        wanted = settings.discreet and settings.scenery
+        if not wanted:
+            self._scenery_dismissed = False
+            scenery.hide()
+        elif not self._scenery_dismissed:
+            scenery.paused = not settings.armed
+            if not scenery.isVisible():
+                scenery.restore(settings.scenery_position, area=self._window_area())
+                scenery.show()
+            snap = self._latest_snapshot
+            scenery.set_scene(snap.tracks, self._bubble_status(snap.status))
+
+    def _dismiss_scenery(self) -> None:
+        self._scenery_dismissed = True
+        self.scenery.hide()
+        self._log_ui("scenery_hidden")
+        self._sync_discreet_presentation(self.window.settings)
+
+    def _sync_bubble(self, settings: Settings) -> None:
+        self._sync_scenery(settings)
+        if not hasattr(self, "bubble"):
+            return
+        disguised = _disguised(settings)
+        if not disguised:
+            self._bubble_dismissed = False
+            if not self._bubble_preview_only:
+                self.bubble.hide()
+        elif not self._bubble_dismissed:
+            self._bubble_preview_only = False
+            self.bubble.paused = not settings.armed
+            if not self.bubble.isVisible():
+                self.bubble.restore(settings.bubble_position, area=self._window_area())
+                self.bubble.show()
+            if not self.bubble.demo_running:
+                self.bubble.set_status(self._bubble_status(self._latest_snapshot.status))
+        if hasattr(self, "_bubble_action"):
+            self._bubble_action.setVisible(self._floating_dismissed(settings))
+
+    def _floating_dismissed(self, settings: Settings) -> bool:
+        """A widget the user put away that the tray's 顯示小工具 can bring back."""
+
+        return (_disguised(settings) and getattr(self, "_bubble_dismissed", False)) or (
+            settings.discreet and settings.scenery and getattr(self, "_scenery_dismissed", False)
+        )
+
+    def _bubble_status(self, status: Status) -> Status:
+        """Grey whenever nothing is really being watched.
+
+        The disguised tray no longer says 偵測中斷, so the LED is the only
+        place a pause or a failed detector can show.
+        """
+
+        if not self._effective_armed or self._health_state is HealthState.DEGRADED:
+            return Status.PAUSED
+        return status
+
+    def _bubble_is_cue(self, settings: Settings) -> bool:
+        """The LED replaces the corner dot or line while the bubble is on screen."""
+
+        bubble = _disguised(settings) and not getattr(self, "_bubble_dismissed", False)
+        scenery = (
+            settings.discreet
+            and settings.scenery
+            and not getattr(self, "_scenery_dismissed", False)
+        )
+        return bubble or scenery
+
+    def _log_ui(self, event: str, **fields: object) -> None:
+        """Record what the user did with the interface, for debugging a test run.
+
+        Labels and flags only: page keys, on/off, which surface. Never text the
+        user typed, window titles, positions on screen or anything from a frame.
+        Goes to the opt-in diagnostics log and, as one line, to app.log.
+        """
+
+        self._log("ui", event=event, **fields)
+        detail = " ".join(f"{key}={value}" for key, value in fields.items())
+        logging.getLogger(__name__).info("ui %s %s", event, detail)
+
+    def _dismiss_bubble(self) -> None:
+        """隱藏小工具: gone until the tray brings it back or the disguise restarts."""
+
+        self._bubble_dismissed = True
+        self.bubble.hide()
+        self._log_ui("bubble_hidden")
+        # With the bubble put away the corner dot or line is the cue again.
+        self._sync_discreet_presentation(self.window.settings)
+
+    def _restore_bubble(self) -> None:
+        self._bubble_dismissed = False
+        self._scenery_dismissed = False
+        self._log_ui("bubble_restored")
+        self._sync_discreet_presentation(self.window.settings)
+
+    def preview_bubble(self) -> None:
+        """Settings button: show the bubble and walk its LED through every colour."""
+
+        if self.bubble.demo_running:
+            return
+        settings = self.window.settings
+        area = self._window_area()
+        was_visible = self.bubble.isVisible()
+        if not was_visible:
+            self._bubble_preview_only = not _disguised(settings)
+            self.bubble.restore(settings.bubble_position, area=area)
+            self.bubble.show()
+        # Bring it to the screen the settings window is on for the preview:
+        # it may live on a monitor the user is not looking at right now.
+        self._bubble_preview_moved = area is not None and not area.intersects(
+            self.bubble.geometry()
+        )
+        if self._bubble_preview_moved and area is not None:
+            self.bubble.place_in(area)
+        self._log_ui("bubble_preview", was_visible=was_visible, moved=self._bubble_preview_moved)
+        self.bubble.raise_()
+        self.bubble.demo(on_finished=self._bubble_preview_finished)
+
+    def _follow_window(self) -> None:
+        """Bring the floating widgets to the screen the main window is on.
+
+        Runs when the user finishes dragging the window and when it is opened:
+        on a desk with several monitors a bubble left on another screen is as
+        good as lost.
+        """
+
+        area = self._window_area()
+        if area is None:
+            return
+        for name, key in (("bubble", "bubble_position"), ("scenery", "scenery_position")):
+            widget = getattr(self, name, None)
+            if widget is None or not widget.isVisible():
+                continue
+            position = widget.follow(area)
+            if position is not None:
+                self._log_ui("followed_window", widget=name)
+                self.window.update_settings(**{key: position})
+
+    def _window_area(self) -> QRect | None:
+        """The screen the main window is on, when it is on one."""
+
+        if not self.window.isVisible():
+            return None
+        screen = self.window.screen()
+        return screen.availableGeometry() if screen is not None else None
+
+    def _bubble_preview_finished(self) -> None:
+        if self._bubble_preview_only:
+            self._bubble_preview_only = False
+            self.bubble.hide()
+        elif getattr(self, "_bubble_preview_moved", False):
+            self.bubble.restore(self.window.settings.bubble_position, area=self._window_area())
+        self._bubble_preview_moved = False
+        self._sync_bubble(self.window.settings)
+
+    def peek(self) -> None:
+        """Double-click on the bubble: show the camera picture for a moment."""
+
+        if not self._effective_armed:
+            self._log_ui("peek", shown=False)
+            return
+        self._log_ui("peek", shown=True)
+        self._peeking = True
+        self.engine.preview_wanted = True
+        self.popup.preview(self._latest_snapshot, show_source=False)
 
     def preview_cue(self, identify: bool = False) -> None:
         settings = self.window.settings
@@ -702,7 +928,10 @@ class DeskSentryApp:
         if hasattr(self, "_visits_action"):
             count = len(self.visits)
             self._visits_action.setText(f"離座紀錄（{unseen} 則新）" if unseen else "離座紀錄")
-            self._visits_action.setVisible(self.window.settings.away_guard or count > 0)
+            self._visits_action.setVisible(
+                (self.window.settings.away_guard or count > 0)
+                and not _disguised(self.window.settings)
+            )
         if self._visit_window is not None and self._visit_window.isVisible():
             self._visit_window.refresh()
 
@@ -734,7 +963,7 @@ class DeskSentryApp:
                 self._mark_hint_shown = True
                 self._notify(
                     "Desk Sentry",
-                    "標記快捷鍵需要先開啟進階設定「系統」的「診斷記錄」才會記下。",
+                    "標記快捷鍵需要先開啟「系統」頁的「診斷記錄」才會記下。",
                     theme.app_icon(),
                     5000,
                 )
@@ -866,6 +1095,7 @@ class DeskSentryApp:
         )
         if settings.discreet and not self._effective_armed:
             self.discreet_cue.update_status(Status.PAUSED)
+        self._sync_bubble(settings)
         status = (self._last_status or Status.PAUSED) if self._effective_armed else Status.PAUSED
         self._render_tray(settings, status)
         self._refresh_camera_presentation()
@@ -1002,21 +1232,46 @@ class DeskSentryApp:
         self.window.show_snapshot(display)
         if settings.discreet:
             self.mini.hide()
-            self.popup.hide()
+            if getattr(self, "_peeking", False) and self.popup.previewing:
+                # A peek is a plain preview: never the alert header and wording.
+                self.popup.update_snapshot(replace(snap, status=Status.CLEAR, alert_started=False))
+            else:
+                self._peeking = False
+                self.popup.hide()
             self.discreet_cue.update_status(snap.status)
+            bubble = getattr(self, "bubble", None)
+            if bubble is not None and bubble.isVisible() and not bubble.demo_running:
+                bubble.set_status(self._bubble_status(snap.status))
+            scenery = getattr(self, "scenery", None)
+            if scenery is not None and scenery.isVisible():
+                # Positions and roles only: the frame itself never leaves the engine.
+                scenery.set_scene(snap.tracks, self._bubble_status(snap.status))
+        else:
+            self._peeking = False
         mini_shown = not settings.discreet and self.mini.isVisible()
         if mini_shown:
             self.mini.armed = settings.armed
             self.mini.set_snapshot(snap)
         preview_frame = self.popup.previewing and snap.status not in POPUP_ALERT_STATUSES
-        if not settings.discreet and not mini_shown and (settings.show_mirror or preview_frame):
+        # While the first-run tour is on screen nothing may pop up, flash or
+        # beep: the camera picture has not been explained yet.
+        touring = getattr(self.window, "tour_running", False) is True
+        if (
+            not settings.discreet
+            and not touring
+            and not mini_shown
+            and (settings.show_mirror or preview_frame)
+        ):
             self.popup.update_snapshot(snap)
-        elif self.popup.isVisible():
+        elif self.popup.isVisible() and not getattr(self, "_peeking", False):
             self.popup.hide()
-        self.engine.preview_wanted = not settings.discreet and (
-            mini_shown
-            or self.popup.isVisible()
-            or (self.window.isVisible() and not self.window.isMinimized())
+        self.engine.preview_wanted = getattr(self, "_peeking", False) or (
+            not settings.discreet
+            and (
+                mini_shown
+                or self.popup.isVisible()
+                or (self.window.isVisible() and not self.window.isMinimized())
+            )
         )
 
         visit = getattr(snap, "visit_shot", None)
@@ -1047,9 +1302,9 @@ class DeskSentryApp:
             self._escalated = True
         if (snap.alert_started and full) or snap.level_raised or upgraded:
             color = theme.STATUS_COLOR[snap.status]
-            if settings.edge_flash and not settings.discreet:
+            if settings.edge_flash and not settings.discreet and not touring:
                 self.flash.flash(color)
-            if settings.sound and not settings.discreet:
+            if settings.sound and not settings.discreet and not touring:
                 actions.play_alert_sound()
         near_height = (
             config.SENSITIVITY[settings.sensitivity][2] * actions.EVADE_NEAR_HEIGHT_MULTIPLIER
@@ -1132,10 +1387,14 @@ class DeskSentryApp:
 
     def _render_tray(self, settings: Settings, status: Status) -> None:
         degraded = self._health_state is HealthState.DEGRADED
+        disguised = _disguised(settings)
         # Discreet mode keeps the recognizable app icon (a swapped icon confused
         # testers) but in its fixed colour, so the tray does not reveal alerts.
+        # The disguise is the user's explicit choice to swap it for a neutral one.
         icon = (
-            theme.app_icon()
+            theme.monitor_icon()
+            if disguised
+            else theme.app_icon()
             if settings.discreet
             else theme.app_icon(theme.STATUS_COLOR[Status.PAUSED if degraded else status])
         )
@@ -1163,7 +1422,17 @@ class DeskSentryApp:
             )
             self._skip_update_action.setText("略過此更新" if settings.discreet else "略過此版本")
         if hasattr(self, "_quit_action"):
-            self._quit_action.setText("結束 Desk Sentry")
+            self._quit_action.setText("結束" if disguised else "結束 Desk Sentry")
+        if hasattr(self, "_open_action"):
+            # While disguised the menu reads as a monitor's: nothing in it
+            # names a camera, people or alerts.
+            self._open_action.setText("開啟主視窗" if disguised else "顯示設定視窗")
+            self._history_action.setVisible(not disguised)
+            self._report_menu.menuAction().setVisible(not disguised)
+            self._discreet_off_action.setText("切換回完整介面" if disguised else "關閉低調模式")
+            if disguised:
+                self._visits_action.setVisible(False)
+            self._bubble_action.setVisible(self._floating_dismissed(settings))
         reason = self._pause_reason
         reason_text = {
             "locked": "已暫停 · 電腦鎖定中",
@@ -1177,8 +1446,10 @@ class DeskSentryApp:
             else:
                 reason_text = "已暫停 · 已讓出攝影機"
         tooltip = (
+            theme.DISGUISE_NAME
+            if disguised
             # Name stays visible so non-technical users can find it; status stays hidden.
-            ("Desk Sentry（低調模式・偵測中斷）" if degraded else "Desk Sentry（低調模式）")
+            else ("Desk Sentry（低調模式・偵測中斷）" if degraded else "Desk Sentry（低調模式）")
             if settings.discreet
             else (
                 f"Desk Sentry · {reason_text or theme.STATUS_TEXT[status][0]}"
@@ -1188,12 +1459,18 @@ class DeskSentryApp:
         self.tray.setToolTip(tooltip)
         if hasattr(self, "_pause_info"):
             self._pause_info.setText(reason_text or "")
-            self._pause_info.setVisible(reason_text is not None)
+            self._pause_info.setVisible(reason_text is not None and not disguised)
         if hasattr(self, "_yield_camera_action"):
             yielding = self._manual_yield
             self._yield_camera_action.setText("恢復使用攝影機" if yielding else "暫時讓出攝影機")
             self._yield_camera_action.setEnabled(settings.armed or yielding)
-        self._arm_action.setText("暫停監看" if settings.armed else "開始監看")
+            self._yield_camera_action.setVisible(not disguised)
+        if disguised:
+            self._arm_action.setText("暫停更新" if settings.armed else "繼續更新")
+        else:
+            self._arm_action.setText("暫停監看" if settings.armed else "開始監看")
+        if hasattr(self, "bubble"):
+            self.bubble.paused = not settings.armed
 
     def _on_tray(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -1222,11 +1499,14 @@ class DeskSentryApp:
         if not self.mini.isVisible():
             self.mini.restore(self.window.settings.compact_geometry)
             self.mini.show()
+            self._log_ui("mini_mirror", on=True)
         self.mini.raise_()
         if not self.window.settings.compact_mode:
             self.window.update_settings(compact_mode=True)
 
     def exit_compact(self) -> None:
+        if self.mini.isVisible():
+            self._log_ui("mini_mirror", on=False)
         self.mini.hide()
         if self.window.settings.discreet:
             self.show_window()
@@ -1391,6 +1671,7 @@ class DeskSentryApp:
         self._hidden_to_tray()
 
     def _hidden_to_tray(self) -> None:
+        self._log_ui("window_hidden")
         if not self._hint_shown:
             self._hint_shown = True
             self._notify(
@@ -1430,10 +1711,23 @@ class DeskSentryApp:
             self.popup.hide()
 
     def show_window(self) -> None:
+        if not self.window.isVisible():
+            self._log_ui("window_shown", disguise=_disguised(self.window.settings))
+        if _disguised(self.window.settings) and not self.window.isVisible():
+            # Reopened from the tray or the bubble, possibly with someone
+            # watching: start on 系統狀態, not on the page left open last time.
+            self.window.show_page("overview")
         self.window.show()
         self.window.showNormal()
         self.window.raise_()
         self.window.activateWindow()
+        self._follow_window()
+        settings = self.window.settings
+        # First time the window is opened: walk a new user through it. Never in
+        # discreet mode, where explaining the camera on screen defeats the point.
+        if not settings.tour_done and not settings.discreet:
+            self._log_ui("tour_started")
+            self.window.start_tour()
 
     def shutdown_now(self) -> None:
         """Finish persistent state before Windows can terminate this process."""
@@ -1456,6 +1750,10 @@ class DeskSentryApp:
         if hasattr(self, "_update_timer"):
             self._update_timer.stop()
         self.discreet_cue.close()
+        if hasattr(self, "bubble"):
+            self.bubble.close()
+        if hasattr(self, "scenery"):
+            self.scenery.close()
         self._schedule_timer.stop()
         self._schedule_resync_timer.stop()
         self._session_notifications.close()
@@ -1531,6 +1829,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _configure_logging()
         _install_crash_logging()
+        logging.getLogger(__name__).info(
+            "start version=%s mode=%s settings=%s minimized=%s",
+            __version__,
+            _execution_mode(),
+            "custom" if args.settings else "default",
+            args.minimized,
+        )
         instance = DeskSentryApp(
             app,
             args.settings or config.default_path(),

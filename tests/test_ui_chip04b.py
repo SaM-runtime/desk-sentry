@@ -1,7 +1,7 @@
 """Task 04b regression coverage for long target-program chips."""
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+from PySide6.QtWidgets import QApplication, QLabel
 from pytestqt.qtbot import QtBot
 
 from desk_sentry.config import Settings
@@ -18,18 +18,17 @@ def test_long_target_app_chip_stays_inside_settings_panel(qtbot: QtBot) -> None:
         list_apps=lambda: [],
     )
     qtbot.addWidget(window)
-    window.expand_all_settings_groups()  # these rows live in folded 進階設定 groups
     window.show()
 
     chip = window.target_app_chips[0]
     chip.removed.connect(removed.append)
     label = chip.findChild(QLabel, "targetAppChipText")
     assert label is not None
-    scroll = window.findChild(QScrollArea, "settingsScroll")
-    assert scroll is not None
+    window.show_page("actions")
+    scroll = window.settings_scroll()
 
     def assert_bounded() -> None:
-        QApplication.processEvents()  # let the opened groups finish laying out
+        QApplication.processEvents()  # let the page finish laying out
         scroll.ensureWidgetVisible(chip.remove_button)
         QApplication.processEvents()
         remove_rect = chip.remove_button.rect().translated(
@@ -42,9 +41,7 @@ def test_long_target_app_chip_stays_inside_settings_panel(qtbot: QtBot) -> None:
 
     window.resize(1180, 640)
     assert_bounded()
-    window.resize(700, 640)
-    window.open_drawer()
-    qtbot.waitUntil(lambda: window._drawer_animation is None, timeout=1000)
+    window.resize(640, 640)  # the narrowest window, rail folded to icons
     assert_bounded()
 
     assert label.text() != exe

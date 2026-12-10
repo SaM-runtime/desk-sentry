@@ -49,11 +49,11 @@ def _window(qtbot) -> MainWindow:
 
 
 def _advanced(qtbot) -> MainWindow:
-    """Main window with 進階設定 expanded and laid out (it is collapsed by default)."""
+    """Main window on the 自動動作 page (shortcuts and schedule), laid out."""
     window = _window(qtbot)
     window.resize(1180, 2000)
     window.show()
-    window.expand_all_settings_groups()
+    window.show_page("actions")
     qtbot.wait(50)
     return window
 

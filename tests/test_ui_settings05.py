@@ -11,7 +11,7 @@ def _window(qtbot: QtBot, settings: Settings, seen: list[Settings]) -> MainWindo
     window = MainWindow(settings, seen.append)
     qtbot.addWidget(window)
     window.show()
-    window.expand_all_settings_groups()  # these rows live in folded 進階設定 groups
+    window.show_page("actions")  # the rows under test live on the 自動動作 page
     return window
 
 
@@ -82,6 +82,7 @@ def test_target_apps_remain_available_for_away_minimize(qtbot: QtBot) -> None:
 
 def test_pause_reason_has_visible_stage_copy(qtbot: QtBot) -> None:
     window = _window(qtbot, Settings(), [])
+    window.show_page("overview")
 
     window.set_pause_reason("locked")
     assert window.pause_reason.isVisibleTo(window)

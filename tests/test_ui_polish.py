@@ -34,36 +34,49 @@ def _running(widget: MainWindow | MirrorView) -> list[QAbstractAnimation]:
     ]
 
 
-def test_responsive_threshold_and_drawer_dismissal(
-    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+def test_navigation_rail_folds_to_icons_below_the_threshold(qtbot: QtBot) -> None:
     window = MainWindow(Settings(), lambda _: None)
     qtbot.addWidget(window)
     window.show()
-    window.resize(1000, 540)
+    window.resize(theme.D["nav_collapse_width"], 540)
     QApplication.processEvents()
-    assert window._panel.isVisible()
-    assert not window.settings_button.isVisible()
-    window.resize(999, 540)
+    assert window._nav.width() == theme.D["nav_width"]
+    assert window.nav_buttons["alerts"].text() == "提醒"
+    assert window._toolbar_title.isVisible()
+    window.resize(theme.D["nav_collapse_width"] - 1, 540)
     QApplication.processEvents()
-    assert not window._panel.isVisible()
-    assert window.settings_button.isVisible()
-    window.settings_button.click()
-    assert window.drawer_open and window._panel.isVisible()
-    assert window._panel.width() == 340
-    qtbot.keyClick(window, Qt.Key.Key_Escape)
-    assert not window.drawer_open and not window._panel.isVisible()
-    window.resize(700, 480)
-    window.open_drawer()
-    qtbot.mouseClick(window._scrim, Qt.MouseButton.LeftButton, pos=QPoint(20, 80))
-    assert not window.drawer_open
-    window.resize(1000, 540)
+    assert window._nav.width() == theme.D["nav_rail_width"]
+    # Icon only, so the name moves to the tooltip and stays for screen readers.
+    assert window.nav_buttons["alerts"].text() == ""
+    assert window.nav_buttons["alerts"].toolTip() == "提醒"
+    assert window.nav_buttons["alerts"].accessibleName() == "提醒"
+    assert not window._toolbar_title.isVisible()
+    window.resize(theme.D["nav_collapse_width"], 540)
     QApplication.processEvents()
-    assert window._panel.isVisible() and not window._scrim.isVisible()
+    assert window.nav_buttons["alerts"].text() == "提醒"
+    assert window.nav_buttons["alerts"].toolTip() == ""
 
 
-def test_reduced_motion_controls_drawer_and_alert_leave_no_animation(
+def test_navigation_shows_one_page_at_a_time(qtbot: QtBot) -> None:
+    window = MainWindow(Settings(), lambda _: None)
+    qtbot.addWidget(window)
+    window.show()
+    assert window.current_page == "overview"
+    assert window.nav_buttons["overview"].isChecked()
+    assert window.mirror.isVisible()
+    window.nav_buttons["detection"].click()
+    assert window.current_page == "detection"
+    assert window.sensitivity.isVisible() and not window.mirror.isVisible()
+    assert [key for key, button in window.nav_buttons.items() if button.isChecked()] == [
+        "detection"
+    ]
+    # reveal() finds the page a control is on, wherever the user currently is.
+    assert window.page_of(window.schedule_enabled) == "actions"
+    window.reveal(window.schedule_enabled)
+    assert window.current_page == "actions" and window.schedule_enabled.isVisible()
+
+
+def test_reduced_motion_controls_and_alert_leave_no_animation(
     qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(motion, "animations_enabled", lambda: False)
@@ -72,13 +85,14 @@ def test_reduced_motion_controls_drawer_and_alert_leave_no_animation(
     window.resize(820, 540)
     window.show()
     window.show_snapshot(_frame(Status.APPROACHING))
-    window.open_drawer()
+    window.show_page("alerts")
     window.sound.click()
+    window.show_page("detection")
     window.sensitivity.buttons[2].click()
     assert not _running(window)
     assert not any(timer.isActive() for timer in window.findChildren(QTimer))
     assert not window.mirror.animations_running
-    window.close_drawer()
+    window.show_page("overview")
     assert not _running(window)
 
 
@@ -214,28 +228,6 @@ def test_alert_without_tracks_keeps_border_animation_until_clear(
     qtbot.waitUntil(lambda: not view.animations_running, timeout=1000)
 
 
-def test_drawer_animation_tracks_resize_during_open_and_close(
-    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(motion, "animations_enabled", lambda: True)
-    window = MainWindow(Settings(), lambda _: None)
-    qtbot.addWidget(window)
-    window.resize(820, 540)
-    window.show()
-    window.open_drawer()
-    qtbot.wait(40)
-    window.resize(700, 480)
-    qtbot.waitUntil(lambda: window._drawer_animation is None, timeout=1000)
-    assert window._panel.geometry().right() + 1 == window._root.width()
-    assert window._panel.height() == window._root.height()
-    window.close_drawer()
-    qtbot.wait(40)
-    window.resize(820, 540)
-    qtbot.waitUntil(lambda: window._drawer_animation is None, timeout=1000)
-    assert window._panel.x() == window._root.width()
-    assert not window._panel.isVisible() and not window._scrim.isVisible()
-
-
 @pytest.mark.parametrize("status", [Status.PAUSED, Status.NO_CAMERA, Status.ERROR])
 def test_no_image_has_no_status_pill(qtbot: QtBot, status: Status) -> None:
     view = MirrorView()
@@ -335,25 +327,6 @@ def test_mini_defaults_restore_and_resize_are_width_based(qtbot: QtBot) -> None:
         QApplication.processEvents()
         assert mini.width() == max(240, width)
         assert mini.height() == round(mini.width() * 9 / 16)
-
-
-def test_drawer_header_close_button_and_escape(
-    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
-    window = MainWindow(Settings(), lambda _: None)
-    qtbot.addWidget(window)
-    window.resize(700, 480)
-    window.show()
-    window.open_drawer()
-    assert window._drawer_header.isVisible() and window._drawer_header.height() == 48
-    assert window.drawer_close_button.size().width() == 28
-    assert window.drawer_close_button.size().height() == 28
-    window.drawer_close_button.click()
-    assert not window.drawer_open and not window._panel.isVisible()
-    window.open_drawer()
-    qtbot.keyClick(window.drawer_close_button, Qt.Key.Key_Escape)
-    assert not window.drawer_open and not window._panel.isVisible()
 
 
 @pytest.mark.parametrize("compact", [False, True])

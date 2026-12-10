@@ -9,6 +9,12 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 from desk_sentry.sentry import Role, Status
 
+APP_NAME = "Desk Sentry"
+# The generic identity shown while disguised. Deliberately not the name of any
+# real product: the disguise must not pass the app off as someone else's.
+DISGUISE_NAME = "系統狀態"
+# Window title of the 桌面佈景 widget: a plain word for a decoration.
+SCENERY_NAME = "泡泡"
 BG = "#0E1116"
 SURFACE = "#161B22"
 RAISED = "#1E252E"
@@ -268,6 +274,32 @@ def neutral_icon() -> QIcon:
     return icon
 
 
+def monitor_icon(color: str = NEUTRAL_ICON_BORDER) -> QIcon:
+    """Three level bars: the 系統狀態 identity used while disguised.
+
+    Drawn here, generic on purpose: it must not copy any real product's icon.
+    """
+
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 256):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        unit = size / 16
+        for index, height in enumerate((5.0, 9.0, 12.0)):
+            painter.drawRoundedRect(
+                QRectF((2 + index * 4.5) * unit, (14 - height) * unit, 3 * unit, height * unit),
+                unit,
+                unit,
+            )
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
 def glyph_icon(name: str, color: str = TEXT_2, size: int = D["icon"]) -> QIcon:
     """Consistent path glyphs drawn in an 18-unit coordinate space."""
     pixmap = QPixmap(size, size)
@@ -318,6 +350,61 @@ def glyph_icon(name: str, color: str = TEXT_2, size: int = D["icon"]) -> QIcon:
         path.lineTo(6, 5)
         path.cubicTo(6, 1, 12, 1, 12, 5)
         path.lineTo(12, 8)
+    elif name == "home":
+        path.moveTo(2.5, 8.5)
+        path.lineTo(9, 3)
+        path.lineTo(15.5, 8.5)
+        path.moveTo(4.5, 7.5)
+        path.lineTo(4.5, 15)
+        path.lineTo(13.5, 15)
+        path.lineTo(13.5, 7.5)
+    elif name == "bell":
+        path.moveTo(4, 13)
+        path.lineTo(4, 8.5)
+        path.cubicTo(4, 1.5, 14, 1.5, 14, 8.5)
+        path.lineTo(14, 13)
+        path.moveTo(2.5, 13)
+        path.lineTo(15.5, 13)
+        path.moveTo(7.5, 15.5)
+        path.lineTo(10.5, 15.5)
+    elif name == "scan":
+        for x, y, dx, dy in ((2, 2, 1, 1), (16, 2, -1, 1), (2, 16, 1, -1), (16, 16, -1, -1)):
+            path.moveTo(x + 4 * dx, y)
+            path.lineTo(x, y)
+            path.lineTo(x, y + 4 * dy)
+        path.addEllipse(QRectF(6.5, 4.5, 5, 5))
+        path.moveTo(5, 14)
+        path.cubicTo(5, 10.5, 13, 10.5, 13, 14)
+    elif name == "seat":
+        path.moveTo(5.5, 2.5)
+        path.lineTo(5.5, 10.5)
+        path.lineTo(13, 10.5)
+        path.moveTo(4, 10.5)
+        path.lineTo(14.5, 10.5)
+        path.moveTo(6, 10.5)
+        path.lineTo(5, 15.5)
+        path.moveTo(12.5, 10.5)
+        path.lineTo(13.5, 15.5)
+    elif name == "shield":
+        path.moveTo(9, 2)
+        path.lineTo(15, 4.5)
+        path.lineTo(15, 9)
+        path.cubicTo(15, 12.5, 12, 15, 9, 16)
+        path.cubicTo(6, 15, 3, 12.5, 3, 9)
+        path.lineTo(3, 4.5)
+        path.closeSubpath()
+    elif name == "bolt":
+        path.moveTo(10.5, 2)
+        path.lineTo(4.5, 10)
+        path.lineTo(9, 10)
+        path.lineTo(7.5, 16)
+        path.lineTo(13.5, 8)
+        path.lineTo(9, 8)
+        path.closeSubpath()
+    elif name == "bars":
+        for x, top in ((4.0, 10.0), (9.0, 6.0), (14.0, 3.0)):
+            path.moveTo(x, 15)
+            path.lineTo(x, top)
     elif name == "chevron":
         path.moveTo(4, 7)
         path.lineTo(9, 12)
@@ -422,15 +509,6 @@ STYLESHEET += f"""
 #stats {{ font-family: {MONO_FAMILY}; font-size: 11px; color: {TEXT_3}; }}
 #rowDivider {{ background: {DIVIDER}; border: none; margin-left: 14px; margin-right: 14px; }}
 #dependentMarker {{ background: {BORDER_STRONG}; border: none; }}
-#settingsGroupBody {{ background: {RAISED_PRESSED}; border: none; }}
-#settingsGroupBody[last="true"] {{ border-bottom-left-radius: 11px;
- border-bottom-right-radius: 11px; }}
-QPushButton#settingsGroupHeader {{ background: transparent; border: none; border-radius: 8px;
- padding: 0; min-height: 0; }}
-QPushButton#settingsGroupHeader:hover {{ background: {RAISED_HOVER}; }}
-QPushButton#settingsGroupHeader:pressed {{ background: {RAISED_PRESSED}; }}
-QPushButton#settingsGroupHeader:focus[keyboardFocus="true"] {{ border: 2px solid {ACCENT}; }}
-#drawerScrim {{ background: {SCRIM}; }}
 #privacyFooter {{ background: transparent; }}
 """
 
@@ -458,3 +536,52 @@ D.update(
         "weekday_gap": 4,
     }
 )
+
+# 系統狀態 bubble (the disguise surface) and the main window's navigation rail.
+D.update(
+    {
+        "bubble_width": 212,
+        "bubble_height": 36,
+        "bubble_detail_height": 104,
+        "bubble_radius": 18,
+        "bubble_led": 8,
+        "bubble_h_padding": 14,
+        "bubble_bar_height": 4,
+        "scenery_width": 300,
+        "scenery_height": 112,
+        "scenery_radius": 18,
+        "nav_width": 196,
+        "nav_rail_width": 56,
+        "nav_item_height": 36,
+        "nav_collapse_width": 900,
+        "page_max_width": 720,
+        "page_h_padding": 28,
+    }
+)
+BUBBLE_FILL = QColor(22, 27, 34, 236)
+BUBBLE_BORDER = QColor(255, 255, 255, 26)
+# The bubble's LED is the only alert cue while disguised. It reads as a
+# load / health light to anyone else: green normal, amber and red "busy".
+BUBBLE_LED = {
+    Status.CLEAR: "#3DD68C",
+    Status.WATCHING: "#3DD68C",
+    Status.AWAY: "#3DD68C",
+    Status.NOTICE: NOTICE,
+    Status.ALERT: STATUS_COLOR[Status.ALERT],
+    Status.APPROACHING: STATUS_COLOR[Status.APPROACHING],
+    Status.PAUSED: "#6B7480",
+    Status.NO_CAMERA: "#6B7480",
+    Status.ERROR: "#6B7480",
+}
+STYLESHEET += f"""
+#navRail {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
+QPushButton#navItem {{ background: transparent; border: none; border-radius: 8px;
+ text-align: left; padding: 0px 10px; min-height: 36px; color: {TEXT_2}; font-weight: 500; }}
+QPushButton#navItem:hover {{ background: {RAISED}; color: {TEXT}; }}
+QPushButton#navItem:checked {{ background: {SELECTION}; color: {TEXT}; font-weight: 600; }}
+QPushButton#navItem:focus[keyboardFocus="true"] {{ border: 2px solid {ACCENT}; }}
+#pageTitle {{ font-size: 20px; font-weight: 600; }}
+#pageLead {{ font-size: 13px; color: {TEXT_2}; }}
+#statValue {{ font-size: 26px; font-weight: 600; }}
+#statLabel {{ font-size: 12px; color: {TEXT_2}; }}
+"""

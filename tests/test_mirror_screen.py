@@ -367,6 +367,7 @@ def test_mirror_screen_row_follows_show_mirror_and_tab_order(qtbot):
     assert window.mirror_screen_row.isEnabled()
     assert window.corner_row.isEnabled()
     window.show()
+    window.show_page("alerts")
     window.mirror_screen_combo.setFocus()
     qtbot.keyClick(window.mirror_screen_combo, Qt.Key.Key_Tab)
     assert window.focusWidget() is window.corner_combo
