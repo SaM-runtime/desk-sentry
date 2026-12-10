@@ -22,7 +22,7 @@ def test_update_opt_in_badge_and_ignore_preserve_quiet_presentation(
         "get_build_info",
         lambda: BuildInfo(__version__, "abc1234", False, "2026-10-20T00:00:00Z", True),
     )
-    request = Mock(side_effect=lambda *_args, **_kwargs: io.BytesIO(release_bytes()))
+    request = Mock(side_effect=lambda *_args, **_kwargs: io.BytesIO(release_bytes("9.9.9")))
     monkeypatch.setattr("urllib.request.urlopen", request)
     build, path, _ = local_app
     config.save(replace(config.load(path), discreet=discreet), path)
@@ -36,12 +36,12 @@ def test_update_opt_in_badge_and_ignore_preserve_quiet_presentation(
     instance.window.update_check.setChecked(True)
     qtbot.waitUntil(lambda: instance._update_action.isVisible(), timeout=3000)
     assert request.call_count == 1
-    assert instance._update_action.text() == ("有可用更新…" if discreet else "下載新版 2.1.0…")
+    assert instance._update_action.text() == ("有可用更新…" if discreet else "下載新版 9.9.9…")
     assert instance.tray.messages == []
     assert config.load(path).update_last_checked > 0
     instance._skip_update_action.trigger()
     assert not instance._update_action.isVisible()
-    assert config.load(path).update_ignored_version == "2.1.0"
+    assert config.load(path).update_ignored_version == "9.9.9"
     instance.window.update_check.setChecked(False)
     instance.check_updates(manual=True)
     qtbot.waitUntil(lambda: not instance._update_busy, timeout=3000)
@@ -57,7 +57,7 @@ def test_release_open_is_explicit_and_uses_the_offered_release(local_app, qtbot,
     )
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda *_args, **_kwargs: io.BytesIO(release_bytes()),
+        lambda *_args, **_kwargs: io.BytesIO(release_bytes("9.9.9")),
     )
     opened = []
     monkeypatch.setattr(
@@ -69,4 +69,4 @@ def test_release_open_is_explicit_and_uses_the_offered_release(local_app, qtbot,
     qtbot.waitUntil(lambda: instance._update_action.isVisible(), timeout=3000)
     assert not opened
     instance._update_action.trigger()
-    assert opened and opened[0].endswith("/releases/tag/v2.1.0")
+    assert opened and opened[0].endswith("/releases/tag/v9.9.9")
