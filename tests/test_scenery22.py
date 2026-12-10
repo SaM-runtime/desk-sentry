@@ -62,7 +62,11 @@ def test_every_role_has_a_colour_and_alerting_ones_use_the_status_colours() -> N
     assert FIGURE_COLOR[Role.FAR] == FIGURE_COLOR[Role.PENDING]
 
 
-def test_figures_glide_to_new_positions_and_fade_out(qtbot: QtBot) -> None:
+def test_figures_glide_to_new_positions_and_fade_out(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Forced on: a machine with animations switched off (CI runners) snaps instead.
+    monkeypatch.setattr(motion, "animations_enabled", lambda: True)
     strip = SceneryStrip()
     qtbot.addWidget(strip)
     strip.show()
