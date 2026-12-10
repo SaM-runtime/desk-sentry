@@ -233,18 +233,26 @@ def test_bubble_demo_walks_the_led_then_returns_to_the_live_status(
     assert bubble.led_color == theme.BUBBLE_LED[Status.CLEAR]
 
 
-def test_a_second_preview_click_does_not_restart_the_demo(
-    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(bubble_module, "DEMO_STEP_MS", 40)
+def test_a_second_preview_click_does_not_restart_the_demo(qtbot: QtBot) -> None:
     bubble = _bubble(qtbot)
     bubble.show()
     bubble.demo()
-    qtbot.wait(60)  # now on the second colour
+    # Steps are driven by hand: waiting on the timer made this depend on how
+    # busy the machine is.
+    bubble._demo_timer.stop()
+    assert bubble.led_color == theme.STATUS_COLOR[Status.ALERT]
+    bubble._demo_step()  # now on the second colour
     assert bubble.led_color == theme.STATUS_COLOR[Status.APPROACHING]
     bubble.demo()  # an impatient second click
     assert bubble.led_color == theme.STATUS_COLOR[Status.APPROACHING]
-    qtbot.waitUntil(lambda: not bubble.demo_running, timeout=2000)
+    assert bubble.demo_running
+    bubble._demo_step()
+    bubble._demo_step()
+    assert bubble.demo_running  # the fourth colour is still part of the demo
+    bubble._demo_step()
+    assert not bubble.demo_running
+    bubble.demo()  # once it is over, the button works again
+    assert bubble.demo_running and bubble.led_color == theme.STATUS_COLOR[Status.ALERT]
 
 
 def test_preview_runs_in_the_settings_card_itself_and_follows_the_legend(
