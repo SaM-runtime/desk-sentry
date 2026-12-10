@@ -21,7 +21,7 @@ pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def discreet_controller(**changes):
-    settings = Settings(discreet=True, **changes)
+    settings = Settings(discreet=True, show_mirror=True, mirror_onboarded=True, **changes)
     instance = app_with(settings)
     instance.discreet_cue = Mock()
     instance.tray = Mock()
@@ -104,7 +104,10 @@ def test_discreet_suppresses_every_marker_and_hide_to_tray_notice(diagnostics):
     instance._hidden_to_tray()
 
     instance.tray.showMessage.assert_not_called()
-    assert instance._diagnostics.write.call_count == int(diagnostics)
+    kinds = [call.args[0] for call in instance._diagnostics.write.call_args_list]
+    assert kinds.count("marker") == int(diagnostics)
+    # Hiding the window is logged as an interface event, only with diagnostics on.
+    assert kinds.count("ui") == int(diagnostics)
 
 
 def test_discreet_mirror_hotkey_toggles_main_window_without_changing_compact_preference():
@@ -177,6 +180,7 @@ def test_switching_discreet_clears_visible_surfaces_and_restores_previous_mirror
     local_app, monkeypatch
 ):
     build, _path, _started = local_app
+    config.save(Settings(show_mirror=True, mirror_onboarded=True), _path)
     instance = build()
     stop = Mock()
     monkeypatch.setattr(actions, "stop_alert_sound", stop)

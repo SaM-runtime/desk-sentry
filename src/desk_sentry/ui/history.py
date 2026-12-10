@@ -299,7 +299,8 @@ class HistoryWindow(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.addWidget(title)
         header.addSpacing(theme.SPACE_8)
-        header.addWidget(self._count_chip)
+        # Centred, not stretched to the 32 px button row into a tall slab.
+        header.addWidget(self._count_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch(1)
         header.addWidget(self.clear_button)
 
@@ -524,9 +525,9 @@ class HistoryWindow(QWidget):
     def _apply_discreet_copy(self) -> None:
         self.setWindowTitle("紀錄" if self._discreet else "Desk Sentry 最近提醒")
         self._note.setText(
-            "縮圖只存在記憶體，關閉程式就清除 · 點一下暫時顯示"
+            "縮圖只存在記憶體，關閉程式就清除。點一下暫時顯示"
             if self._discreet
-            else "縮圖只存在記憶體，關閉程式就清除 · 點縮圖可標記是誰"
+            else "縮圖只存在記憶體，關閉程式就清除。點縮圖可標記是誰"
         )
 
     def _discreet_click_callback(self, item: HistoryItem) -> Callable[[], None]:

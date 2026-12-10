@@ -13,7 +13,7 @@ def _window(qtbot: QtBot, settings: Settings) -> MainWindow:
     window = MainWindow(settings, lambda _settings: None)
     qtbot.addWidget(window)
     window.show()
-    window.advanced_toggle.setChecked(True)  # these rows live under 進階設定
+    window.show_page("actions")  # the rows under test live on the 自動動作 page
     return window
 
 

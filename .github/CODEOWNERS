@@ -1,0 +1,15 @@
+# Every change needs the maintainer's review once branch protection requires
+# code-owner approval. The paths below are the ones that can reach every user:
+# what is built, what is released, where updates are looked up, and what is
+# downloaded at build time. They are listed separately so that adding more
+# reviewers later can never loosen them by accident.
+*                                   @SaM-runtime
+
+/.github/                           @SaM-runtime
+/packaging/                         @SaM-runtime
+/pyproject.toml                     @SaM-runtime
+/src/desk_sentry/update_check.py    @SaM-runtime
+/src/desk_sentry/project.py         @SaM-runtime
+/src/desk_sentry/build_info.py      @SaM-runtime
+/tools/fetch_model.py               @SaM-runtime
+/tools/git-hooks/                   @SaM-runtime

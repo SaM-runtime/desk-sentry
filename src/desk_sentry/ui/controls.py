@@ -50,22 +50,28 @@ from desk_sentry.ui.focus import install_focus_tracking
 
 
 class SettingsWheelGuard(QObject):
-    """Route wheels over settings editors to their page, including later children."""
+    """Route wheels over settings editors to their page, including later children.
+
+    One guard serves every page added to it: an application-wide Python event
+    filter runs for every event, so one per page would multiply that cost.
+    """
 
     def __init__(self, root: QWidget, scroll: QScrollArea) -> None:
         super().__init__(root)
-        self._root = root
-        self._scroll = scroll
+        self._pages: dict[QWidget, QScrollArea] = {root: scroll}
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
+
+    def add_page(self, root: QWidget, scroll: QScrollArea) -> None:
+        self._pages[root] = scroll
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if not isinstance(event, QWheelEvent) or not isinstance(watched, QWidget):
             return False
         cursor: QWidget | None = watched
         editor = False
-        while cursor is not None and cursor is not self._root:
+        while cursor is not None and cursor not in self._pages:
             editor = editor or isinstance(
                 cursor,
                 (
@@ -78,9 +84,9 @@ class SettingsWheelGuard(QObject):
                 ),
             )
             cursor = cursor.parentWidget()
-        if cursor is not self._root or not editor:
+        if cursor is None or not editor:
             return False
-        viewport = self._scroll.viewport()
+        viewport = self._pages[cursor].viewport()
         forwarded = QWheelEvent(
             QPointF(viewport.mapFromGlobal(event.globalPosition().toPoint())),
             event.globalPosition(),
@@ -250,6 +256,15 @@ class DropDown(QComboBox):
         install_focus_tracking()
         self.setStyleSheet("QComboBox::drop-down { border: none; width: 0; }")
 
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        # The list is otherwise as narrow as the button and cuts long entries
+        # ("chrome.exe　Inbox", camera names) with no way to read them.
+        view = self.view()
+        if view is not None:
+            wanted = view.sizeHintForColumn(0) + 2 * theme.SPACE_12
+            view.setMinimumWidth(min(max(self.width(), wanted), theme.D["settings_width"]))
+        super().showPopup()
+
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self)
@@ -388,7 +403,7 @@ class SegmentedControl(QWidget):
             color = theme.TEXT if i == self._index else theme.TEXT_2
             button.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {color}; padding: 0;"
-                f" min-height: 0; border-radius: {theme.RADIUS['chip']}px; }}"
+                f" min-height: 0; border: none; border-radius: {theme.RADIUS['chip']}px; }}"
                 "QPushButton:focus[keyboardFocus='true'] {"
                 f" border: {theme.D['focus_width']}px solid {theme.ACCENT}; }}"
             )
@@ -443,7 +458,8 @@ class Stepper(QWidget):
         self.plus = QPushButton("+", self)
         for button in (self.minus, self.plus):
             button.setStyleSheet(
-                f"QPushButton {{ background: transparent; padding: 0; min-height: 0; }}"
+                "QPushButton { background: transparent; padding: 0; min-height: 0;"
+                " border: none; }"
                 f"QPushButton:hover {{ background: {theme.RAISED_HOVER}; }}"
                 "QPushButton:focus[keyboardFocus='true'] {"
                 f" border: {theme.D['focus_width']}px solid {theme.ACCENT}; }}"
@@ -499,7 +515,7 @@ class IconButton(QPushButton):
         self.setToolTip(tooltip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
-            f"QPushButton {{ background: transparent; padding: 0; min-height: 0;"
+            f"QPushButton {{ background: transparent; padding: 0; min-height: 0; border: none;"
             f" border-radius: {theme.RADIUS['control']}px; }}"
             f"QPushButton:hover {{ background: {theme.RAISED_HOVER}; }}"
             f"QPushButton:pressed {{ background: {theme.RAISED_PRESSED}; }}"
@@ -553,6 +569,7 @@ class ArmButton(QPushButton):
         install_focus_tracking()
         self._armed = True
         self._automatic_pause = False
+        self._disguised = False
         self._status = Status.CLEAR
         self._status_color = QColor(theme.STATUS_COLOR[self._status])
         self._color_animation = QVariantAnimation(self)
@@ -563,9 +580,25 @@ class ArmButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_armed(True)
 
+    def _idle_text(self) -> str:
+        if self._disguised:
+            # Monitor wording only: the disguise must not mention watching.
+            if not self._armed:
+                return "繼續更新"
+            return "已暫停" if self._automatic_pause else "更新中"
+        if not self._armed:
+            return "開始監看"
+        if self._automatic_pause:
+            return "自動暫停"
+        # "監看中" beside a red dot told users they were protected while the
+        # camera was missing or detection had failed.
+        if self._status in (Status.NO_CAMERA, Status.ERROR):
+            return "無法監看"
+        return "監看中"
+
     def set_armed(self, armed: bool) -> None:
         self._armed = armed
-        self.setText("監看中" if armed else "開始監看")
+        self.setText(self._idle_text())
         self.setAccessibleName("暫停監看" if armed else "開始監看")
         pad = theme.D["arm_padding"]
         dot = theme.D["dot"] + theme.SPACE_8 if armed else 0
@@ -577,6 +610,8 @@ class ArmButton(QPushButton):
     def set_status(self, status: Status) -> None:
         changed = status != self._status
         self._status = status
+        if changed and not self.underMouse():
+            self.setText(self._idle_text())
         target = QColor(theme.STATUS_COLOR[status])
         if not motion.animations_enabled() or not self.isVisible():
             self._color_animation.stop()
@@ -587,13 +622,17 @@ class ArmButton(QPushButton):
             self._color_animation.setEndValue(target)
             self._color_animation.start()
 
+    def set_disguised(self, disguised: bool) -> None:
+        if disguised != self._disguised:
+            self._disguised = disguised
+            self.setText(self._idle_text())
+            self.update()
+
     def set_automatic_pause(self, paused: bool) -> None:
         self._automatic_pause = paused
         if paused:
-            self.setText("自動暫停")
             self.set_status(Status.PAUSED)
-        else:
-            self.setText("監看中" if self._armed else "開始監看")
+        self.setText(self._idle_text())
         self.setAccessibleDescription("自動暫停" if paused else "")
         self.update()
 
@@ -608,12 +647,12 @@ class ArmButton(QPushButton):
 
     def enterEvent(self, event: QEnterEvent) -> None:  # noqa: N802
         if self._armed and not self._automatic_pause:
-            self.setText("暫停監看")
+            self.setText("暫停更新" if self._disguised else "暫停監看")
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
         if self._armed and not self._automatic_pause:
-            self.setText("監看中")
+            self.setText(self._idle_text())
         super().leaveEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802

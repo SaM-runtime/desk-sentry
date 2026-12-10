@@ -63,13 +63,17 @@ def test_popup_shows_on_alert_and_lingers(qtbot: QtBot) -> None:
     qtbot.waitUntil(lambda: not popup.isVisible(), timeout=4000)
 
 
-def test_popup_dismissed_stays_hidden_until_next_alert(qtbot: QtBot) -> None:
-    popup = MirrorPopup()
+def test_popup_dismissed_stays_hidden_until_cooldown_expires(qtbot: QtBot) -> None:
+    now = [0.0]
+    popup = MirrorPopup(clock=lambda: now[0])
     qtbot.addWidget(popup)
     popup.update_snapshot(_alert_snapshot())
     qtbot.mouseClick(popup, Qt.MouseButton.LeftButton)
     popup.update_snapshot(_alert_snapshot(started=False))
     assert not popup.isVisible()
+    popup.update_snapshot(_alert_snapshot(started=True))
+    assert not popup.isVisible()
+    now[0] = 90.0
     popup.update_snapshot(_alert_snapshot(started=True))
     assert popup.isVisible()
 
@@ -137,7 +141,7 @@ def test_minimize_app_picker_lists_programs_once(qtbot: QtBot) -> None:
     apps = [("chrome.exe", "Inbox"), ("chrome.exe", "YouTube"), ("line.exe", "LINE")]
     window = MainWindow(Settings(hide_hotkey=""), seen.append, list_apps=lambda: apps)
     qtbot.addWidget(window)
-    window.advanced_toggle.setChecked(True)  # these rows live under 進階設定
+    window.show_page("actions")
     assert not window.target_app_row.isVisibleTo(window)
     window.action.setCurrentIndex(window.action.findData("minimize_app"))
     assert window.target_app_row.isVisibleTo(window)

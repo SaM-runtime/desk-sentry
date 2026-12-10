@@ -7,11 +7,9 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QKeySequenceEdit,
-    QScrollArea,
     QSlider,
     QSpinBox,
     QTimeEdit,
-    QWidget,
 )
 
 from desk_sentry.camera_shared import CameraInfo
@@ -27,9 +25,10 @@ def test_wheel_over_setting_scrolls_page_without_changing_value(qtbot, kind, foc
     qtbot.addWidget(window)
     window.resize(1180, 420)
     window.show()
-    content = window.findChild(QWidget, "settingsContent")
-    scroll = window.findChild(QScrollArea, "settingsScroll")
-    assert content is not None and scroll is not None
+    window.show_page("detection")
+    scroll = window.settings_scroll()
+    content = window.page_root()
+    column = content.layout().itemAt(0).widget()
     if kind == "combo":
         control = QComboBox()
         control.addItems(["One", "Two", "Three"])
@@ -52,7 +51,7 @@ def test_wheel_over_setting_scrolls_page_without_changing_value(qtbot, kind, foc
         control = QSlider(Qt.Orientation.Horizontal)
         control.setValue(50)
         value = control.value
-    content.layout().insertWidget(0, control)  # added after the settings page was built
+    column.layout().insertWidget(0, control)  # added after the settings page was built
     QApplication.processEvents()
     scroll.verticalScrollBar().setValue(100)
     control.setFocus() if focused else content.setFocus()
@@ -74,7 +73,7 @@ def test_wheel_over_setting_scrolls_page_without_changing_value(qtbot, kind, foc
     assert scroll.verticalScrollBar().value() > position
 
 
-def test_show_and_drawer_focus_page_root_but_tab_and_arrows_still_edit(qtbot):
+def test_show_focuses_page_root_but_tab_and_arrows_still_edit(qtbot):
     window = MainWindow(
         Settings(),
         lambda _settings: None,
@@ -83,15 +82,15 @@ def test_show_and_drawer_focus_page_root_but_tab_and_arrows_still_edit(qtbot):
     qtbot.addWidget(window)
     window.show()
     QApplication.processEvents()
-    content = window.findChild(QWidget, "settingsContent")
-    assert window.focusWidget() is content
-    window.target_app.setFocus()
+    assert window.focusWidget() is window.page_root("overview")
+    window.show_page("detection")
+    content = window.page_root()
+    window.sensitivity.buttons[0].setFocus()
     window.hide()
     window.show()
     QApplication.processEvents()
     assert window.focusWidget() is content
-    window.resize(700, 640)
-    window.open_drawer()
+    window.resize(700, 640)  # the rail folds to icons; the page keeps its focus
     QApplication.processEvents()
     assert window.focusWidget() is content
     qtbot.keyClick(content, Qt.Key.Key_Tab)

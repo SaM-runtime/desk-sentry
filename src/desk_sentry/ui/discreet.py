@@ -239,8 +239,8 @@ class ScreenMap(QWidget):
         for entry, rect in zip(self.catalog.entries(), self.rectangles(), strict=True):
             if rect.contains(event.position()):
                 self.setToolTip(
-                    f"{entry.number} · {entry.reference['manufacturer']} "
-                    f"{entry.reference['model']} · "
+                    f"螢幕 {entry.number}：{entry.reference['manufacturer']} "
+                    f"{entry.reference['model']}\n"
                     f"{entry.bounds.width()}×{entry.bounds.height()}"
                 )
                 return

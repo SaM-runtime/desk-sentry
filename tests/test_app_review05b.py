@@ -33,6 +33,8 @@ def test_stats_failure_keeps_alert_action_and_mirror_updates(tmp_path, monkeypat
             diagnostics=True,
             edge_flash=False,
             sound=False,
+            show_mirror=True,
+            mirror_onboarded=True,
         )
     )
     app._wall_now = lambda: now

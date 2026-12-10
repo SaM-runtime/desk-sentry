@@ -17,6 +17,7 @@ def app_with(settings):
     app.mini = Mock()
     app.mini.isVisible.return_value = False
     app.popup = Mock()
+    app.popup.previewing = False
     app.engine = SimpleNamespace(preview_wanted=False)
     app.history = Mock()
     app.flash = Mock()

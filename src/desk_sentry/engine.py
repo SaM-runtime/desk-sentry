@@ -65,11 +65,16 @@ def _diagnostic_token(value: object) -> str | None:
 
 THUMB_MAX_SIZE = (240, 160)  # width, height: 10 history thumbnails stay under 1 MB
 THUMB_MIN_INTERVAL = 3.0
-# Away-guard photos are evidence the user looks at later: a little larger.
-VISIT_PHOTO_MAX_SIZE = (360, 270)
+# Away-guard photos are evidence the user looks at later, so they have to be
+# large enough to recognise someone: at 360x270 a standing person was ~150 px
+# wide. 60 photos at this size stay under ~40 MB of RAM in the worst case.
+VISIT_PHOTO_MAX_SIZE = (480, 480)
 _THUMB_PADDING = 0.2
 ERROR_RETRY_SECONDS = 2.0
 CAMERA_FATAL_RETRY_INITIAL = 30.0
+# A new camera reports 找不到攝影機 within half a second while it is still
+# opening (a WinRT start can take seconds): 立即重試 must not restart that.
+CAMERA_OPEN_GRACE = 5.0
 CAMERA_FATAL_RETRY_MAX = 300.0
 _PREVIEW_MAX_WIDTH = 960
 # Face work per analysis step is bounded; recognised people are re-checked
@@ -294,6 +299,8 @@ class Engine:
         self._reported_formats: set[tuple[str | None, int, int]] = set()
         self._exclusive_allowed = threading.Event()
         self._exclusive_allowed.set()
+        self._retry_requested = threading.Event()
+        self._camera_started_at = float("-inf")
         self._camera_unresponsive = False
         self._camera_release_failed = False
         self._camera_retry_at = 0.0
@@ -466,6 +473,12 @@ class Engine:
             self._exclusive_allowed.set()
         else:
             self._exclusive_allowed.clear()
+        self._wake.set()
+
+    def retry_camera(self) -> None:
+        """The user asked to reconnect now instead of waiting out the retry delay."""
+
+        self._retry_requested.set()
         self._wake.set()
 
     def apply(self, settings: Settings, *, pause_reason: str = "manual") -> int:
@@ -645,6 +658,23 @@ class Engine:
 
         self.health.resume()
 
+        if self._retry_requested.is_set():
+            self._retry_requested.clear()
+            if self._camera is None:
+                # Waiting after a camera that stopped responding: reconnect now
+                # and start the delays over, as after choosing another camera.
+                self._camera_retry_at = 0.0
+                self._camera_retry_delay = CAMERA_FATAL_RETRY_INITIAL
+            elif time.monotonic() - self._camera_started_at >= CAMERA_OPEN_GRACE:
+                self._update_health()
+                if not self._camera.connected or self.health.reason == "no_frame":
+                    # The camera worker is sleeping between its own attempts, or
+                    # its driver stopped delivering frames without reporting the
+                    # loss (both show 找不到攝影機): a fresh one tries immediately.
+                    # A camera that is delivering frames is left alone.
+                    self._close_camera()
+                    state.reset()
+
         if self._camera is None:
             now = time.monotonic()
             camera_identity = (
@@ -686,6 +716,7 @@ class Engine:
                 )
             )
             self._camera.start()
+            self._camera_started_at = now
             state.reset()
             if log is not None:
                 log.write(

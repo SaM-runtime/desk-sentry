@@ -30,6 +30,9 @@ DEFAULT_SCHEDULE_START = "08:30"
 DEFAULT_SCHEDULE_END = "18:30"
 DEFAULT_SCHEDULE_DAYS = (0, 1, 2, 3, 4)
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
+_SCREEN_REFERENCE_KEYS = frozenset(
+    {"serial", "model", "manufacturer", "name", "geometry", "number"}
+)
 MAX_TARGET_APPS = 8
 MAX_EXE_LENGTH = 260
 DEFAULT_HIDE_HOTKEY = "Ctrl+Alt+H"
@@ -85,12 +88,23 @@ class Settings:
     alert_far_passersby: bool = False
     # Alert level ("high" / "medium") for people nobody has labelled.
     unknown_level: str = "high"
-    show_mirror: bool = True
+    show_mirror: bool = False
+    mirror_onboarded: bool = False
+    # The first-run guided tour has been finished or skipped.
+    tour_done: bool = False
     edge_flash: bool = True
     sound: bool = True
     discreet: bool = False
     discreet_cue: str = "dot"
     discreet_corner: str = "top-right"
+    # 偽裝: on top of discreet mode, present the app as a small system monitor
+    # (neutral name and icon, a floating 系統狀態 bubble whose dot is the cue).
+    disguise: bool = False
+    bubble_position: tuple[int, int] | None = None  # x, y of the bubble
+    # 桌面佈景: also on top of discreet mode. A small street scene whose figures
+    # stand where the people behind the user are. Positions only, never a picture.
+    scenery: bool = False
+    scenery_position: tuple[int, int] | None = None
     discreet_screen_mode: str = "all"
     discreet_screens: tuple[dict[str, str], ...] = ()
     action: str = "none"
@@ -113,6 +127,7 @@ class Settings:
     # Visit photos taken after this (wall-clock seconds) count as new.
     away_guard_seen_at: float = 0.0
     mirror_corner: str = "top-right"
+    mirror_screen: dict[str, str] | None = None
     mirror_width: int = 360
     # Numbers-only diagnostics log (boxes, scores, verdicts); never images.
     diagnostics: bool = False
@@ -128,6 +143,8 @@ class Settings:
     # Mini mirror mode: only a small always-on-top camera window is shown.
     compact_mode: bool = False
     compact_geometry: tuple[int, int, int, int] | None = None  # x, y, w, h
+    # Where the user last left the main window, so it reopens on that screen.
+    window_geometry: tuple[int, int, int, int] | None = None  # x, y, w, h
     update_check_enabled: bool = False
     update_last_checked: float = 0.0
     update_ignored_version: str = ""
@@ -148,6 +165,9 @@ class Settings:
         s.auto_yield_camera = s.auto_yield_camera if isinstance(s.auto_yield_camera, bool) else True
         if s.sensitivity not in SENSITIVITY:
             s.sensitivity = "medium"
+        s.show_mirror = s.show_mirror if isinstance(s.show_mirror, bool) else False
+        s.mirror_onboarded = s.mirror_onboarded if isinstance(s.mirror_onboarded, bool) else False
+        s.tour_done = s.tour_done if isinstance(s.tour_done, bool) else False
         if s.action not in ACTIONS:
             s.action = "none"
         s.discreet = s.discreet if isinstance(s.discreet, bool) else False
@@ -155,6 +175,17 @@ class Settings:
             s.discreet_cue = "dot"
         if s.discreet_corner not in CORNERS:
             s.discreet_corner = "top-right"
+        # The disguise is a layer on discreet mode and cannot outlive it.
+        s.disguise = s.disguise is True and s.discreet
+        s.scenery = s.scenery is True and s.discreet
+        for name in ("bubble_position", "scenery_position"):
+            saved = getattr(s, name)
+            if saved is not None:
+                try:
+                    saved_x, saved_y = (int(v) for v in saved)
+                    setattr(s, name, (saved_x, saved_y))
+                except (ValueError, TypeError):
+                    setattr(s, name, None)
         if s.discreet_screen_mode not in ("all", "primary", "selected"):
             s.discreet_screen_mode = "all"
         references: list[dict[str, str]] = []
@@ -164,8 +195,7 @@ class Settings:
                     clean = {
                         k: v
                         for k, v in reference.items()
-                        if k in ("serial", "model", "manufacturer", "name", "geometry", "number")
-                        and isinstance(v, str)
+                        if k in _SCREEN_REFERENCE_KEYS and isinstance(v, str)
                     }
                     if clean and clean not in references:
                         references.append(clean)
@@ -197,6 +227,12 @@ class Settings:
         s.schedule_days = normalize_schedule_days(s.schedule_days)
         if s.mirror_corner not in CORNERS:
             s.mirror_corner = "top-right"
+        if (
+            not isinstance(s.mirror_screen, dict)
+            or not _SCREEN_REFERENCE_KEYS.issubset(s.mirror_screen)
+            or not all(isinstance(value, str) for value in s.mirror_screen.values())
+        ):
+            s.mirror_screen = None
         s.mirror_width = min(max(int(s.mirror_width), 240), 960)
         s.target_apps = normalize_target_apps(s.target_apps)
         cover = normalize_target_apps((s.cover_app,))
@@ -225,6 +261,12 @@ class Settings:
                 s.compact_geometry = (x, y, w, h) if w >= 120 and h >= 80 else None
             except (TypeError, ValueError):
                 s.compact_geometry = None
+        if s.window_geometry is not None:
+            try:
+                wx, wy, ww, wh = (int(v) for v in s.window_geometry)
+                s.window_geometry = (wx, wy, ww, wh) if ww >= 320 and wh >= 240 else None
+            except (TypeError, ValueError):
+                s.window_geometry = None
         if s.self_zone is not None:
             try:
                 x1, y1, x2, y2 = (min(max(float(v), 0.0), 1.0) for v in s.self_zone)
@@ -250,6 +292,8 @@ class Settings:
             "latest",
             "available",
             "ignored",
+            "cooling",
+            "incomplete",
             "error",
             "development",
         ):
@@ -278,6 +322,8 @@ def load(path: Path) -> Settings:
         return Settings()
     known = {f.name for f in fields(Settings) if not f.name.startswith("_")}
     values = {k: v for k, v in raw.items() if k in known}
+    if "show_mirror" in raw and "mirror_onboarded" not in raw:
+        values["mirror_onboarded"] = True
     values["_extra_settings"] = {
         k: v for k, v in raw.items() if k not in known and k != "target_app"
     }
@@ -285,7 +331,14 @@ def load(path: Path) -> Settings:
     if not targets and isinstance(raw.get("target_app"), str):
         targets = normalize_target_apps((raw["target_app"],))
     values["target_apps"] = targets
-    for key in ("self_zone", "compact_geometry", "schedule_days"):
+    for key in (
+        "self_zone",
+        "compact_geometry",
+        "schedule_days",
+        "bubble_position",
+        "scenery_position",
+        "window_geometry",
+    ):
         if isinstance(values.get(key), list):
             values[key] = tuple(values[key])
     schema_version = raw.get("schema_version", CURRENT_SCHEMA_VERSION)

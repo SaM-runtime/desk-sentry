@@ -61,5 +61,20 @@ git push origin "v$releaseVersion"
 3. 確認 README 的未簽章／SmartScreen 說明、隱私掃描與授權條件皆已處理後，才手動 Publish release。
 4. 可選更新檢查只會看公開且非 draft／prerelease 的 latest release，draft 不會通知一般使用者。
 
+## 發佈後的三天冷靜期與撤回
+
+公開後，程式要等該 Release 滿 72 小時才會通知使用者（`update_check.MIN_RELEASE_AGE_SECONDS`），
+而且 Release 必須同時帶有安裝檔、可攜 zip 與 `SHA256SUMS.txt`。這三天是用來發現問題的：
+
+1. 公開當天自己先從 Release 頁下載並升級日常使用的那台電腦。
+2. 留意 issue 與回報。發現問題時**不要修改既有 Release 的附件**，改用下面其中一種方式撤回：
+   - 把該 Release 改標為 prerelease，或直接刪除 Release（tag 可保留）。GitHub 的 latest 會退回前一版，
+     尚未通知的人不會收到通知，已收到的人下次檢查時通知會消失。
+   - 修正後以新的版本號重新發佈，冷靜期重新計算。
+3. 不要為了趕時間縮短冷靜期；真的需要緊急修正時，在 Release 說明與 README 公告，請使用者手動下載。
+
+發佈流程的所有關卡與需要在 GitHub 設定頁開啟的保護，列在 [SECURITY.md](SECURITY.md)。
+tag 必須指向已在 `main` 上的提交，否則 `release.yml` 會在第一步失敗。
+
 若建置失敗，先修正原始碼／環境並重新驗證。不要讓版本不符的 tag 通過檢查；
 已公開的版本應以新版本修正，是否撤回或重建尚未公開的 draft 由維護者決定。

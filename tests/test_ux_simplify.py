@@ -20,21 +20,40 @@ def _window(qtbot: QtBot, settings: Settings, seen: list[Settings]) -> MainWindo
     return window
 
 
-def test_advanced_settings_start_collapsed_and_expand_on_request(qtbot: QtBot) -> None:
-    window = _window(qtbot, Settings(), [])
-    # Everyday choices are on screen without expanding anything.
-    for control in (window.sensitivity, window.show_mirror, window.away_guard, window.camera):
-        assert control.isVisibleTo(window)
-    # Rarely used ones wait behind 「進階設定」.
-    for control in (window.discreet, window.action, window.hide_hotkey, window.schedule_enabled):
-        assert not control.isVisibleTo(window)
-    assert window.advanced_toggle.text().endswith("顯示進階設定")
+_PAGES = {
+    "alerts": ("show_mirror", "edge_flash", "sound"),
+    "detection": ("sensitivity", "camera", "far_passersby", "exclude_self", "unknown_level"),
+    "away": ("away_guard", "away_action"),
+    "privacy": ("discreet", "disguise"),
+    "actions": ("action", "hide_hotkey", "schedule_enabled"),
+    "system": ("pause_when_locked", "diagnostics", "update_check"),
+}
 
-    window.advanced_toggle.click()
-    assert window.discreet.isVisibleTo(window)
-    assert window.schedule_enabled.isVisibleTo(window)
-    assert window.advanced_toggle.text().endswith("隱藏進階設定")
-    assert not window.advanced_hint.isVisibleTo(window)
+
+def test_settings_are_split_into_named_pages_one_click_away(qtbot: QtBot) -> None:
+    window = _window(qtbot, Settings(), [])
+    assert list(window.nav_buttons) == ["overview", *_PAGES]
+    # The first page is the picture itself: no settings to wade through.
+    assert window.current_page == "overview" and window.mirror.isVisible()
+    for names in _PAGES.values():
+        assert not any(getattr(window, name).isVisibleTo(window) for name in names)
+    for key, names in _PAGES.items():
+        window.nav_buttons[key].click()
+        for name in names:
+            assert window.page_of(getattr(window, name)) == key
+            assert getattr(window, name).isVisibleTo(window), name
+        # Only the chosen page is open.
+        others = [n for other, group in _PAGES.items() if other != key for n in group]
+        assert not any(getattr(window, name).isVisibleTo(window) for name in others)
+
+
+def test_no_settings_page_is_a_long_scroll(qtbot: QtBot) -> None:
+    window = _window(qtbot, Settings(), [])
+    # All settings on one page used to be about 3,400 px tall.
+    for key in _PAGES:
+        window.show_page(key)
+        qtbot.wait(10)
+        assert window.page_root().sizeHint().height() < 1500, key
 
 
 def test_every_privacy_switch_starts_off() -> None:
@@ -49,6 +68,7 @@ def test_every_privacy_switch_starts_off() -> None:
 def test_away_guard_options_appear_only_once_the_guard_is_on(qtbot: QtBot) -> None:
     seen: list[Settings] = []
     window = _window(qtbot, Settings(), seen)
+    window.show_page("away")
     rows = (window.away_guard_save_row, window.away_guard_locked_row)
     assert not window.away_guard.isChecked()
     assert all(not row.isVisibleTo(window) for row in rows)

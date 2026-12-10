@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from conftest import release_payload
+
 
 class _Response:
     def __init__(self, payload: Any) -> None:
@@ -34,12 +36,7 @@ def _release(
     prerelease: bool = False,
     html_url: str = "https://attacker.invalid/not-used",
 ) -> dict[str, object]:
-    return {
-        "tag_name": f"v{version}",
-        "draft": draft,
-        "prerelease": prerelease,
-        "html_url": html_url,
-    }
+    return release_payload(version, draft=draft, prerelease=prerelease, html_url=html_url)
 
 
 def test_disabled_and_development_versions_do_not_touch_network(

@@ -1,12 +1,12 @@
 """The optional checker integrates with existing settings and quiet tray surfaces."""
 
 import io
-import json
 from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 
+from conftest import release_bytes
 from desk_sentry import __version__, config
 from desk_sentry import app as app_module
 from desk_sentry.build_info import BuildInfo
@@ -22,11 +22,7 @@ def test_update_opt_in_badge_and_ignore_preserve_quiet_presentation(
         "get_build_info",
         lambda: BuildInfo(__version__, "abc1234", False, "2026-10-20T00:00:00Z", True),
     )
-    request = Mock(
-        side_effect=lambda *_args, **_kwargs: io.BytesIO(
-            json.dumps({"tag_name": "v2.1.0", "draft": False, "prerelease": False}).encode()
-        )
-    )
+    request = Mock(side_effect=lambda *_args, **_kwargs: io.BytesIO(release_bytes()))
     monkeypatch.setattr("urllib.request.urlopen", request)
     build, path, _ = local_app
     config.save(replace(config.load(path), discreet=discreet), path)
@@ -61,7 +57,7 @@ def test_release_open_is_explicit_and_uses_the_offered_release(local_app, qtbot,
     )
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda *_args, **_kwargs: io.BytesIO(b'{"tag_name":"v2.1.0"}'),
+        lambda *_args, **_kwargs: io.BytesIO(release_bytes()),
     )
     opened = []
     monkeypatch.setattr(

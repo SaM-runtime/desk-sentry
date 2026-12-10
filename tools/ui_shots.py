@@ -12,24 +12,28 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFontDatabase, QImage, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from desk_sentry.config import Settings
 from desk_sentry.engine import Snapshot, TrackView
 from desk_sentry.sentry import Role, Status
 from desk_sentry.stats import AlertStats
-from desk_sentry.ui import theme
+from desk_sentry.sysinfo import SystemStats
+from desk_sentry.ui import motion, theme
+from desk_sentry.ui.bubble import StatusBubble
 from desk_sentry.ui.curtain import CurtainGroup
 from desk_sentry.ui.discreet import DiscreetCue
 from desk_sentry.ui.history import AlertHistory, HistoryWindow
 from desk_sentry.ui.main_window import MainWindow
 from desk_sentry.ui.mini_mirror import MiniMirror
 from desk_sentry.ui.overlays import MirrorPopup
+from desk_sentry.ui.scenery import SceneryStrip
 
 W, H = 960, 540
+_DEMO_STATS = SystemStats(23.0, 61.0, 9.8, 16.0, 97_260.0)
 
 
 def _load_ui_fonts() -> None:
@@ -129,12 +133,7 @@ def _show_setting(settings: Settings, row_name: str, path: Path) -> None:
     window.resize(1180, 800)
     window.move(-4000, 0)
     window.show()
-    settings_scroll = window.findChild(QScrollArea, "settingsScroll")
-    if settings_scroll is None or settings_scroll.widget() is None:
-        raise RuntimeError("settings scroll area not found")
-    row = getattr(window, row_name)
-    target_y = row.mapTo(settings_scroll.widget(), QPoint()).y()
-    settings_scroll.verticalScrollBar().setValue(max(0, target_y - 220))
+    window.reveal(getattr(window, row_name))
     _save(window, path)
     window.close()
 
@@ -180,6 +179,61 @@ def _discreet_shots(out: Path) -> None:
     records.close()
 
 
+def _disguise_shots(out: Path) -> None:
+    """偽裝: what a passer-by sees (main window, bubble) and how it is set up."""
+
+    window = MainWindow(
+        Settings(discreet=True, disguise=True, mirror_onboarded=True), lambda _settings: None
+    )
+    window.resize(1180, 640)
+    window.move(-4000, 0)
+    window.show()
+    window.show_snapshot(SCENES["alert"])
+    # Fixed numbers: these shots are published, the machine's own are not.
+    window.system_panel._timer.stop()
+    window.system_panel.set_stats(_DEMO_STATS)
+    _save(window, out / "disguise-main.png")
+    window.reveal(window.disguise_legend_row)
+    _save(window, out / "disguise-settings.png")
+    window.allow_close = True
+    window.close()
+
+    bubble = StatusBubble(clock=lambda: datetime(2026, 1, 1, 14, 32))
+    bubble.move(-3000, 100)
+    bubble.show()
+    bubble._sample_timer.stop()
+    bubble.set_stats(_DEMO_STATS)
+    for name, status in (
+        ("clear", Status.CLEAR),
+        ("alert", Status.ALERT),
+        ("approaching", Status.APPROACHING),
+    ):
+        bubble.set_status(status)
+        _save(bubble, out / f"bubble-{name}.png")
+    bubble.set_expanded(True)
+    _save(bubble, out / "bubble-details.png")
+    bubble.close()
+
+    # 桌面佈景: bubbles of light for the people behind the user.
+    scenery = SceneryStrip()
+    scenery.move(-3000, 400)
+    scenery.show()
+    far = TrackView(3, (0.80, 0.42, 0.86, 0.58), Role.FAR, 0.5)
+    passing = TrackView(4, (0.14, 0.30, 0.24, 0.62), Role.PASSING, 0.7)
+    near = TrackView(5, (0.60, 0.18, 0.78, 0.76), Role.INTRUDER, 0.8)
+    coming = TrackView(5, (0.50, 0.04, 0.74, 1.0), Role.APPROACHING, 0.9)
+    for name, tracks, status in (
+        ("clear", (), Status.CLEAR),
+        ("watching", (far, passing), Status.WATCHING),
+        ("alert", (passing, near), Status.ALERT),
+        ("approaching", (passing, coming), Status.APPROACHING),
+        ("paused", (), Status.PAUSED),
+    ):
+        scenery.set_scene(tracks, status)
+        _save(scenery, out / f"scenery-{name}.png")
+    scenery.close()
+
+
 def _history_thirty_shot(out: Path) -> None:
     history = AlertHistory()
     for offset in range(30):
@@ -205,12 +259,9 @@ def _task07_shots(out: Path) -> None:
     window.resize(1180, 800)
     window.move(-4000, 0)
     window.show()
-    settings_scroll = window.findChild(QScrollArea, "settingsScroll")
-    if settings_scroll is None or settings_scroll.widget() is None:
-        raise RuntimeError("settings scroll area not found")
-    target_y = window.cover_app_row.mapTo(settings_scroll.widget(), QPoint()).y()
-    settings_scroll.verticalScrollBar().setValue(max(0, target_y - 70))
+    window.reveal(window.cover_app_row)
     _save(window, out / "evade-settings.png")
+    window.show_page("overview")
     window.set_pause_reason("schedule")
     window.show_snapshot(Snapshot(Status.PAUSED))
     _save(window, out / "main-auto-paused.png")
@@ -243,6 +294,8 @@ def main(
 ) -> None:
     out.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication(sys.argv)
+    # Shots are taken faster than real time: every transition snaps into place.
+    motion.animations_enabled = lambda: False  # type: ignore[assignment]
     _load_ui_fonts()
     app.setStyleSheet(theme.STYLESHEET)
     if task07_only:
@@ -268,10 +321,13 @@ def main(
     window.resize(820, 540)
     window.show_snapshot(SCENES["alert"])
     _save(window, out / "main-narrow.png")
+    window.resize(1180, 720)
+    for key in ("alerts", "detection", "away", "privacy", "actions", "system"):
+        window.show_page(key)
+        _save(window, out / f"page-{key}.png")
     window.resize(700, 480)
-    window.open_drawer()
-    _save(window, out / "main-drawer.png")
-    window.close_drawer()
+    _save(window, out / "page-narrow.png")
+    window.show_page("overview")
     window.resize(1180, 640)
     window.set_armed(False)
     paused = Snapshot(Status.PAUSED)
@@ -299,14 +355,7 @@ def main(
         settings_window.resize(1180, 800)
         settings_window.move(-4000, 0)
         settings_window.show()
-        settings_scroll = settings_window.findChild(QScrollArea, "settingsScroll")
-        if settings_scroll is None:
-            raise RuntimeError("settings scroll area not found")
-        settings_content = settings_scroll.widget()
-        if settings_content is None:
-            raise RuntimeError("settings content not found")
-        target_y = settings_window.target_app_row.mapTo(settings_content, QPoint()).y()
-        settings_scroll.verticalScrollBar().setValue(max(0, target_y - 300))
+        settings_window.reveal(settings_window.target_app_row)
         _save(settings_window, out / f"settings-targets-{count}.png")
         settings_window.close()
 
@@ -329,6 +378,8 @@ def main(
         "schedule_fields_row",
         out / "schedule-settings.png",
     )
+
+    _disguise_shots(out)
 
     curtain = CurtainGroup()
     curtain.show("Ctrl+Alt+H")
