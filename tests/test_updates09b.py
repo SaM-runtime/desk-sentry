@@ -20,14 +20,14 @@ from test_app_review05c import local_app as local_app
 
 
 def test_explicit_manual_check_is_one_off_consent_with_auto_disabled(monkeypatch):
-    request = Mock(return_value=io.BytesIO(release_bytes()))
+    request = Mock(return_value=io.BytesIO(release_bytes("9.9.9")))
     monkeypatch.setattr("urllib.request.urlopen", request)
     automatic = update_check.check_for_update("2.0.0", enabled=False, now=100)
     assert not automatic.attempted
     request.assert_not_called()
     manual = update_check.check_for_update("2.0.0", enabled=False, manual=True, now=100)
     assert manual.attempted
-    assert manual.available.version == "2.1.0"
+    assert manual.available.version == "9.9.9"
     assert request.call_count == 1
 
 
@@ -51,14 +51,14 @@ def test_workflow_project_python_calls_use_the_deploy_venv():
         ("never", False, "2.0.0", "尚未檢查", "立即檢查", False),
         ("never", True, "2.0.0", "檢查中…", "立即檢查", False),
         ("latest", False, "2.0.0", "已是最新版 · 今天 15:42 檢查", "立即檢查", False),
-        ("available", False, "2.0.0", "有新版 2.1.0", "前往下載", True),
-        ("ignored", False, "2.0.0", "已略過 2.1.0 · 今天 15:42 檢查", "立即檢查", False),
+        ("available", False, "2.0.0", "有新版 9.9.9", "前往下載", True),
+        ("ignored", False, "2.0.0", "已略過 9.9.9 · 今天 15:42 檢查", "立即檢查", False),
         ("error", False, "2.0.0", "無法連線 GitHub，稍後再試", "立即檢查", False),
         (
             "development",
             False,
             "2.0.0+abc1234",
-            "開發版 · 最新正式版 2.1.0",
+            "開發版 · 最新正式版 9.9.9",
             "立即檢查",
             False,
         ),
@@ -70,7 +70,7 @@ def test_seven_status_rows_follow_approved_copy(
     window = MainWindow(
         config.Settings(
             update_last_status=status,
-            update_latest_version="2.1.0",
+            update_latest_version="9.9.9",
             update_last_checked=datetime(2026, 10, 20, 15, 42).timestamp(),
         ),
         lambda _: None,
@@ -122,7 +122,7 @@ def test_manual_button_with_auto_off_download_skip_and_restart(
         "get_build_info",
         lambda: BuildInfo(__version__, "abc1234", False, "today", True),
     )
-    request = Mock(side_effect=lambda *a, **k: io.BytesIO(release_bytes()))
+    request = Mock(side_effect=lambda *a, **k: io.BytesIO(release_bytes("9.9.9")))
     monkeypatch.setattr("urllib.request.urlopen", request)
     opened = []
     monkeypatch.setattr(
@@ -140,23 +140,23 @@ def test_manual_button_with_auto_off_download_skip_and_restart(
     qtbot.waitUntil(lambda: not instance._update_busy, timeout=3000)
     assert request.call_count == 1
     assert not instance.window.update_check.isChecked()
-    assert instance.window.update_status_label.text() == "有新版 2.1.0"
+    assert instance.window.update_status_label.text() == "有新版 9.9.9"
     image = instance.tray.icon().pixmap(32, 32).toImage()
     assert image.pixelColor(27, 4).name() == (theme.TEXT_2 if discreet else theme.ACCENT).lower()
-    assert instance._update_action.text() == ("有可用更新…" if discreet else "下載新版 2.1.0…")
+    assert instance._update_action.text() == ("有可用更新…" if discreet else "下載新版 9.9.9…")
     assert instance._skip_update_action.text() == ("略過此更新" if discreet else "略過此版本")
     assert instance._quit_action.text() == "結束 Desk Sentry"
     instance.window.check_updates_button.click()
-    assert opened and opened[0].endswith("/releases/tag/v2.1.0")
+    assert opened and opened[0].endswith("/releases/tag/v9.9.9")
     assert request.call_count == 1
     restarted = build()
-    assert restarted.window.update_status_label.text() == "有新版 2.1.0"
+    assert restarted.window.update_status_label.text() == "有新版 9.9.9"
     assert restarted._update_action.isVisible()
     restarted.window.skip_update_button.click()
     assert config.load(path).update_last_status == "ignored"
-    assert config.load(path).update_ignored_version == "2.1.0"
+    assert config.load(path).update_ignored_version == "9.9.9"
     again = build()
-    assert again.window.update_status_label.text().startswith("已略過 2.1.0 · ")
+    assert again.window.update_status_label.text().startswith("已略過 9.9.9 · ")
     assert not again._update_action.isVisible()
     assert request.call_count == 1
     assert instance.tray.messages == restarted.tray.messages == again.tray.messages == []
@@ -183,10 +183,10 @@ def test_error_persists_and_manual_development_only_shows_latest(local_app, qtbo
     qtbot.waitUntil(lambda: not restarted._update_busy, timeout=3000)
     assert restarted.window.update_status_label.text() == "無法連線 GitHub，稍後再試"
     assert request.call_count == 1
-    request.side_effect = lambda *a, **k: io.BytesIO(release_bytes())
+    request.side_effect = lambda *a, **k: io.BytesIO(release_bytes("9.9.9"))
     restarted.window.check_updates_button.click()
     qtbot.waitUntil(lambda: not restarted._update_busy, timeout=3000)
-    assert restarted.window.update_status_label.text() == "開發版 · 最新正式版 2.1.0"
+    assert restarted.window.update_status_label.text() == "開發版 · 最新正式版 9.9.9"
     assert not restarted._update_action.isVisible()
     assert request.call_args.args[0].get_header("User-agent") == f"DeskSentry/{__version__}"
 
@@ -198,14 +198,14 @@ def test_update_result_fields_survive_config_reload(tmp_path, status):
     path = tmp_path / "settings.json"
     settings = config.Settings(
         update_last_status=status,
-        update_latest_version="2.1.0",
+        update_latest_version="9.9.9",
         update_last_checked=1234.0,
-        update_release_url="https://github.com/owner/repo/releases/tag/v2.1.0",
+        update_release_url="https://github.com/owner/repo/releases/tag/v9.9.9",
     )
     config.save(settings, path)
     loaded = config.load(path)
     assert loaded.update_last_status == status
-    assert loaded.update_latest_version == "2.1.0"
+    assert loaded.update_latest_version == "9.9.9"
     assert loaded.update_last_checked == 1234.0
     assert loaded.update_release_url == settings.update_release_url
 
@@ -214,7 +214,7 @@ def test_development_build_requires_manual_check_even_with_saved_release_offer(q
     window = MainWindow(
         config.Settings(
             update_last_status="available",
-            update_latest_version="2.1.0",
+            update_latest_version="9.9.9",
         ),
         lambda _: None,
         display_version="2.0.0+abc1234",
