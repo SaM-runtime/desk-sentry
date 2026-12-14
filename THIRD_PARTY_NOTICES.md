@@ -63,6 +63,13 @@
 
 Inno Setup 授權位於 <https://jrsoftware.org/files/is/license.txt>；它只用於建立安裝程式，不是應用程式執行期相依套件。
 
+## 示範動畫中的影片
+
+`docs/demo.webp` 的鏡頭畫面取自 Pexels 的影片「A Man Walking Inside an Office」，作者 cottonbro studio：
+<https://www.pexels.com/video/a-man-walking-inside-an-office-5483203/>。依 [Pexels License](https://www.pexels.com/license/) 使用：可免費使用與修改、不需標示來源，但不得原樣轉售或在其他素材平台散布，也不得讓可辨識的人物顯得負面或暗示其為產品背書。
+
+本專案只散布疊上介面與偵測框之後的示範動畫，不包含原始影片檔；選用這段影片的原因之一是畫面中的人是逆光剪影，無法辨識身分。此影片只用於展示，不隨應用程式發佈。
+
 ## 專案圖示
 
 應用程式圖示由本專案的 `tools/make_icon.py` 以程式產生，未使用第三方圖像素材，並與 Desk Sentry 原始碼一同依 MIT License 授權。

@@ -2,9 +2,9 @@
 
 用筆電或螢幕上的攝影機當後照鏡：有人從身後靠近時，在你回頭之前先告訴你。全部在本機運算，不錄影、不上傳。
 
-![Desk Sentry 示範：有人靠近時彈出後照鏡；偽裝模式只有燈號變色；桌面佈景以光球表示後方的人；主視窗的六個設定分頁](docs/demo.webp)
+![Desk Sentry 示範：一個人走進辦公室，主視窗框出他並轉為提醒；桌面角落彈出後照鏡；偽裝時只剩燈號與光球](docs/demo.webp)
 
-<sub>示範動畫的鏡頭畫面是繪製的合成場景，狀態依固定腳本播放；彈出的後照鏡、系統狀態小泡、桌面佈景與主視窗都是程式實際的介面。重新產生方式見「開發」。</sub>
+<sub>示範中的鏡頭畫面是 [Pexels](https://www.pexels.com/video/a-man-walking-inside-an-office-5483203/) 的素材影片（作者 cottonbro studio）。畫面上的框、標籤、狀態、燈號與光球，都是程式的偵測引擎對這段影片的實際偵測結果，沒有任何一格是預先安排的；主視窗、彈出的後照鏡、系統狀態小泡與桌面佈景都是程式實際的介面。重新產生方式見「開發」。</sub>
 
 ## 它做三件事
 
@@ -237,12 +237,14 @@ py -3.12 -m venv .venv
 
 要測「有人從身後接近才提醒」，請用和實際使用相同視角的影片：攝影機固定、你坐在鏡頭前、有人在後方走動。旁觀視角或鏡頭會移動的影片只能確認偵測得到人。測試用的影片請放在已被 git 忽略的資料夾，不要提交。
 
-**重新產生介面截圖與示範動畫。** 兩者都離屏算圖，不開攝影機，場景是繪製的。
+**重新產生介面截圖與示範動畫。** 兩者都離屏算圖，不開攝影機。截圖的場景是繪製的；示範動畫則把一段真實影片交給偵測引擎，用引擎的實際輸出驅動介面。影片本身不在 repository 裡，請自行從上方連結下載後指定路徑：
 
 ```powershell
 .\.venv\Scripts\python.exe tools\ui_shots.py shots
-.\.venv\Scripts\python.exe tools\make_demo.py docs\demo.webp
+.\.venv\Scripts\python.exe tools\make_demo.py docs\demo.webp --video 你下載的影片.mp4
 ```
+
+不加 `--video` 時會改用繪製的場景與固定腳本，只適合測試。
 
 開發與驗證方式見 [CONTRIBUTING.md](CONTRIBUTING.md)，發佈程序見 [RELEASING.md](RELEASING.md)，設計與資料流見 [DESIGN.md](DESIGN.md)，安全政策與發佈關卡見 [SECURITY.md](SECURITY.md)，各版本變更見 [CHANGELOG.md](CHANGELOG.md)。
 

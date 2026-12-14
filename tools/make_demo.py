@@ -1,12 +1,22 @@
 """Build the README demo animation from the app's real widgets.
 
-The camera picture is a drawn scene (no camera, no real person) and the
-statuses follow a fixed script, so the result is an illustration of what the
-app shows, not a recording of a detection run. Everything else on screen (the
-pop-up mirror, the 系統狀態 bubble, the main window) is the shipped widget,
-grabbed off screen.
+With ``--video`` the picture is a real clip and everything shown about it is
+what the shipped engine decided while watching that clip: the detector, the
+tracker and the alert rules run on it in real time (tools/video_replay.py), and
+their snapshots drive the main window, the pop-up mirror, the 系統狀態 bubble
+and the 桌面佈景. Nothing is scripted; a second run can differ by a frame or
+two, exactly as the live app would.
 
-Usage: python tools/make_demo.py [docs/demo.webp]
+Without ``--video`` the picture is a drawn scene and the statuses follow a
+fixed script: an illustration, kept for tests and for building without footage.
+
+The clip itself is not part of the repository. The README demo uses
+"A Man Walking Inside an Office" by cottonbro studio from Pexels
+(https://www.pexels.com/video/a-man-walking-inside-an-office-5483203/, Pexels
+License), chosen because the walker is a backlit silhouette nobody could
+recognise.
+
+Usage: python tools/make_demo.py [docs/demo.webp] [--video clip.mp4]
 
 Animated WebP by default: the same frames as a GIF are about ten times larger.
 """
@@ -14,7 +24,7 @@ Animated WebP by default: the same frames as a GIF are about ten times larger.
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -36,11 +46,13 @@ from desk_sentry.sysinfo import SystemSampler, SystemStats  # noqa: E402
 from desk_sentry.ui import motion, theme  # noqa: E402
 from desk_sentry.ui.bubble import StatusBubble  # noqa: E402
 from desk_sentry.ui.main_window import MainWindow  # noqa: E402
+from desk_sentry.ui.mirror_view import MirrorView  # noqa: E402
 from desk_sentry.ui.overlays import MirrorPopup  # noqa: E402
 from desk_sentry.ui.scenery import SceneryStrip  # noqa: E402
 
 WIDTH, HEIGHT = 1000, 620
 FPS = 10
+REAL_SCENE_SECONDS = 13.0  # of the clip, shown once per scene
 SCENE_W, SCENE_H = 640, 360
 _LED_CAPTION = {
     Status.CLEAR: "綠燈：沒有人靠近",
@@ -411,6 +423,188 @@ def _window_scene(window: MainWindow) -> list[QImage]:
     return frames
 
 
+# ------------------------------------------------------- real footage scenes
+def real_timeline(video: Path) -> list[Snapshot]:
+    """Run the engine on ``video`` and resample its snapshots to the demo's FPS."""
+
+    import video_replay
+
+    settings = Settings(
+        armed=True, exclude_self=False, show_mirror=False, edge_flash=False, sound=False
+    ).normalized()
+    replayed = video_replay.replay(video, settings, keep_frames=True)
+    usable = [(t, snap) for t, snap in replayed.snapshots if snap.frame is not None]
+    if not usable:
+        raise RuntimeError(f"the engine produced no picture for {video}")
+    frames: list[Snapshot] = []
+    cursor = 0
+    for index in range(int(usable[-1][0] * FPS)):
+        moment = index / FPS
+        while cursor + 1 < len(usable) and usable[cursor + 1][0] <= moment:
+            cursor += 1
+        frames.append(usable[cursor][1])
+    return frames
+
+
+def _tag(painter: QPainter, x: float, y: float, text: str, colour: str = theme.TEXT) -> None:
+    painter.setFont(_font(15, bold=True))
+    box = QRectF(x, y, painter.fontMetrics().horizontalAdvance(text) + 26, 30)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(14, 17, 22, 236))
+    painter.drawRoundedRect(box, 9, 9)
+    painter.setPen(QColor(colour))
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+
+def _real_window_scene(window: MainWindow, snaps: list[Snapshot]) -> list[QImage]:
+    """The main window showing the clip with the engine's boxes and status."""
+
+    frames: list[QImage] = []
+    window.show_page("overview")
+    for snap in snaps:
+        window.show_snapshot(snap)
+        image = _canvas()
+        painter = QPainter(image)
+        painter.drawPixmap(0, 0, _grab(window))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _caption(
+            painter,
+            "有人從身後靠近時提醒你",
+            "框與狀態是程式對這段影片的實際偵測結果",
+            right=True,
+        )
+        painter.end()
+        frames.append(image)
+    return frames
+
+
+def _real_mirror_scene(popup: MirrorPopup, snaps: list[Snapshot]) -> list[QImage]:
+    """Normal mode on a desktop: the mirror pops up only while someone is near."""
+
+    frames: list[QImage] = []
+    shown = 0.0
+    picture: QPixmap | None = None
+    was_alerting = False
+    for index, snap in enumerate(snaps):
+        alerting = snap.status in (Status.ALERT, Status.APPROACHING)
+        if alerting:
+            popup.update_snapshot(replace(snap, alert_started=not was_alerting))
+            picture = _grab(popup)
+        was_alerting = alerting
+        shown = min(1.0, shown + 0.34) if alerting else max(0.0, shown - 0.12)
+        image = _canvas()
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _desktop(painter)
+        if alerting:
+            _edge_glow(painter, theme.STATUS_COLOR[snap.status], 0.9 if index % 6 < 4 else 0.45)
+        if picture is not None and shown > 0:
+            painter.setOpacity(shown)
+            painter.drawPixmap(int(WIDTH - picture.width() - 14 + (1 - shown) * 40), 14, picture)
+            painter.setOpacity(1.0)
+        _caption(painter, "平常不打擾，有人靠近才彈出後照鏡", "遠處經過的人只標示，走近才提醒")
+        painter.end()
+        frames.append(image)
+    popup.hide()
+    return frames
+
+
+def _real_disguise_scene(
+    bubble: StatusBubble, scenery: SceneryStrip, inset: MirrorView, snaps: list[Snapshot]
+) -> list[QImage]:
+    """偽裝 and 桌面佈景 side by side with the picture they stand for."""
+
+    frames: list[QImage] = []
+    for index, snap in enumerate(snaps):
+        status = snap.status
+        bubble.led_color = theme.BUBBLE_LED[status]
+        bubble.set_stats(
+            SystemStats(
+                18.0 + 9 * abs(np.sin(index / 7)), 61.0 + 2 * np.sin(index / 11), 9.8, 16.0, 97_260
+            )
+        )
+        scenery.set_scene(snap.tracks, status)
+        inset.set_snapshot(snap)
+        small_bubble, small_scene, camera = _grab(bubble), _grab(scenery), _grab(inset)
+        image = _canvas()
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        _desktop(painter)
+        # What the user actually has on the desktop: two small widgets.
+        scene_at = QPointF(
+            WIDTH - small_scene.width() - 22, HEIGHT - 40 - small_scene.height() - 16
+        )
+        bubble_at = QPointF(
+            WIDTH - small_bubble.width() - 22, scene_at.y() - small_bubble.height() - 12
+        )
+        painter.drawPixmap(scene_at, small_scene)
+        painter.drawPixmap(bubble_at, small_bubble)
+        # The camera picture beside them, only so the viewer can compare.
+        frame_at = QRectF(WIDTH - camera.width() - 22, 70, camera.width(), camera.height())
+        painter.drawPixmap(frame_at.topLeft(), camera)
+        _tag(
+            painter,
+            frame_at.x(),
+            frame_at.y() - 36,
+            "對照用的鏡頭畫面（偽裝時不會顯示）",
+            theme.TEXT_2,
+        )
+        _tag(
+            painter,
+            bubble_at.x() - 210,
+            bubble_at.y() + 3,
+            _LED_CAPTION.get(status, "綠燈：沒有人靠近"),
+            bubble.led_color,
+        )
+        _caption(painter, "不想被看出來：偽裝與桌面佈景", "同一段影片，桌面上只剩燈號與光球")
+        painter.end()
+        frames.append(image)
+    return frames
+
+
+def build_real(video: Path) -> list[QImage]:
+    snaps = real_timeline(video)
+    popup = MirrorPopup()
+    popup.move(-4000, 0)
+    bubble = StatusBubble(
+        sampler=SystemSampler(cpu_times=lambda: None, memory=lambda: None, uptime=lambda: None),
+        clock=lambda: datetime(2026, 1, 1, 14, 32),
+    )
+    bubble.move(-3000, 0)
+    bubble.show()
+    scenery = SceneryStrip()
+    scenery.move(-3000, 400)
+    scenery.show()
+    inset = MirrorView(radius=12, badge=True)
+    inset.resize(384, 216)
+    inset.move(-3000, 800)
+    inset.show()
+    window = MainWindow(Settings(armed=True, mirror_onboarded=True), lambda _settings: None)
+    window.resize(WIDTH, HEIGHT)
+    window.move(-4000, 800)
+    window.show()
+    QApplication.processEvents()
+    # Three passes over the same approach, each about eight seconds of it.
+    span = min(len(snaps), int(REAL_SCENE_SECONDS * FPS))
+    first = snaps[:span]
+    # The later scenes skip the first seconds, in which nobody is near yet.
+    later = first[int(2.0 * FPS) :]
+    try:
+        return [
+            *_real_window_scene(window, first),
+            *_real_mirror_scene(popup, later),
+            *_real_disguise_scene(bubble, scenery, inset, later),
+        ]
+    finally:
+        window.allow_close = True
+        window.close()
+        inset.close()
+        scenery.close()
+        bubble.close()
+        popup.close()
+
+
 def build() -> list[QImage]:
     popup = MirrorPopup()
     popup.move(-4000, 0)
@@ -443,23 +637,32 @@ def build() -> list[QImage]:
         popup.close()
 
 
-def main(out: Path) -> None:
+def main(out: Path, video: Path | None = None) -> None:
     app = QApplication.instance() or QApplication(sys.argv)
     _load_ui_fonts()
     app.setStyleSheet(theme.STYLESHEET)  # type: ignore[attr-defined]
     # Frames are produced faster than real time: time-based easing would leave
     # the boxes trailing behind the picture, so every transition snaps.
     motion.animations_enabled = lambda: False  # type: ignore[assignment]
-    frames = build()
+    frames = build_real(video) if video is not None else build()
     out.parent.mkdir(parents=True, exist_ok=True)
     animation = cv2.Animation()
     animation.frames = [_to_bgr(frame) for frame in frames]
     animation.durations = [round(1000 / FPS)] * len(frames)
-    quality = [cv2.IMWRITE_WEBP_QUALITY, 82] if out.suffix.lower() == ".webp" else []
+    # Real footage compresses far worse than the drawn scene: a lower quality
+    # keeps the README light without visible damage at this size.
+    level = 70 if video is not None else 82
+    quality = [cv2.IMWRITE_WEBP_QUALITY, level] if out.suffix.lower() == ".webp" else []
     if not cv2.imwriteanimation(str(out), animation, quality):
         raise RuntimeError(f"could not write {out}")
     print(f"wrote {out} ({len(frames)} frames, {out.stat().st_size / 1e6:.1f} MB)")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("docs/demo.webp"))
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("out", nargs="?", type=Path, default=Path("docs/demo.webp"))
+    parser.add_argument("--video", type=Path, default=None, help="real clip to run the engine on")
+    arguments = parser.parse_args()
+    main(arguments.out, arguments.video)
