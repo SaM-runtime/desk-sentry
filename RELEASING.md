@@ -61,6 +61,20 @@ git push origin "v$releaseVersion"
 3. 確認 README 的未簽章／SmartScreen 說明、隱私掃描與授權條件皆已處理後，才手動 Publish release。
 4. 可選更新檢查只會看公開且非 draft／prerelease 的 latest release，draft 不會通知一般使用者。
 
+## 程式碼簽章（尚未啟用）
+
+成品目前未簽章，簽章管道尚未定案。以下以 SignPath Foundation 的開源專案免費簽章為例（憑證持有人會顯示為 SignPath Foundation），申請前專案這一側需要：
+
+1. 至少一個**已公開**的 release（對方要求專案已用要簽章的形式發佈過）。
+2. README 首頁有「Code signing policy」一節（已加入）。
+3. 維護者的 GitHub 帳號啟用兩步驟驗證；之後的 SignPath 帳號也要。
+4. 申請時主動說明程式用途：只在本機分析使用者自己的攝影機、不錄影不上傳；並說明「偽裝」是使用者自己開啟的顯示選項。對方的條款禁止惡意或「可能不受歡迎」的程式，是否接受由對方判定。
+
+通過後 SignPath 會提供 organization id、project slug 與 signing policy slug。到時才在 `release.yml`
+加入上傳成品與 `signpath/github-action-submit-signing-request` 步驟，把 README 的「尚未簽章」說明改掉，並在 README 的簽章政策加上對方要求的字樣：
+「Free code signing provided by SignPath.io, certificate by SignPath Foundation」；
+在那之前不要在任何地方宣稱成品已簽章。
+
 ## 發佈後的三天冷靜期與撤回
 
 公開後，程式要等該 Release 滿 72 小時才會通知使用者（`update_check.MIN_RELEASE_AGE_SECONDS`），

@@ -156,3 +156,20 @@ def test_real_demo_timeline_is_the_engines_own_snapshots_resampled(monkeypatch, 
     monkeypatch.setattr(replay, "replay", lambda *a, **k: SimpleNamespace(snapshots=[(0.0, blind)]))
     with pytest.raises(RuntimeError):
         demo.real_timeline(clip)
+
+
+def test_a_clip_too_short_for_the_demo_says_so(monkeypatch, tmp_path) -> None:
+    from desk_sentry.engine import Snapshot
+
+    demo = _load("make_demo")
+    few = [Snapshot(Status.CLEAR, frame=np.zeros((4, 4, 3), dtype=np.uint8))] * 20  # 2 s
+    monkeypatch.setattr(demo, "real_timeline", lambda _video: few)
+    with pytest.raises(ValueError, match="at least 3 s"):
+        demo.build_real(tmp_path / "short.mp4")
+
+
+def test_replay_without_the_model_names_the_fix(monkeypatch, tmp_path) -> None:
+    replay = _load("video_replay")
+    monkeypatch.setattr(replay, "MODEL", tmp_path / "missing.onnx")
+    with pytest.raises(FileNotFoundError, match="fetch_model.py"):
+        replay.replay(tmp_path / "clip.avi", Settings())
