@@ -116,5 +116,43 @@ def test_readme_demo_assets_exist_and_are_small() -> None:
             for part in line.split("](docs/")[1:]:
                 asset = root / "docs" / part.split(")")[0]
                 assert asset.is_file(), asset
-                assert asset.stat().st_size < 1_000_000, asset
-    assert "合成場景" in readme  # the animation is labelled as an illustration
+                # Screenshots stay small; the animation carries real footage.
+                limit = 6_000_000 if asset.suffix == ".webp" else 1_000_000
+                assert asset.stat().st_size < limit, asset
+    # The animation says where its picture comes from and that the boxes are real.
+    assert "Pexels" in readme and "實際偵測結果" in readme
+    notices = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "cottonbro studio" in notices and "pexels.com/license" in notices
+
+
+def test_real_demo_timeline_is_the_engines_own_snapshots_resampled(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from desk_sentry.engine import Snapshot
+
+    demo = _load("make_demo")
+    replay = _load("video_replay")
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    clear = Snapshot(Status.CLEAR, frame=frame)
+    alert = Snapshot(Status.ALERT, frame=frame)
+    near = Snapshot(Status.APPROACHING, frame=frame)
+    blind = Snapshot(Status.PAUSED)  # no picture yet: never shown
+    seen: list[tuple[Path, bool]] = []
+
+    def fake_replay(video, settings, *, keep_frames=False, **_kwargs):
+        seen.append((video, keep_frames))
+        assert settings.exclude_self is False  # stock footage has no seated user
+        return SimpleNamespace(snapshots=[(0.0, blind), (0.05, clear), (0.32, alert), (0.9, near)])
+
+    monkeypatch.setattr(replay, "replay", fake_replay)
+    clip = tmp_path / "clip.mp4"
+    timeline = demo.real_timeline(clip)
+    assert seen == [(clip, True)]
+    # 10 frames a second up to the last snapshot, each the newest one by then.
+    assert len(timeline) == 9
+    assert [snap.status for snap in timeline] == [Status.CLEAR] * 4 + [Status.ALERT] * 5
+    assert all(snap in (clear, alert, near) for snap in timeline)  # nothing invented
+
+    monkeypatch.setattr(replay, "replay", lambda *a, **k: SimpleNamespace(snapshots=[(0.0, blind)]))
+    with pytest.raises(RuntimeError):
+        demo.real_timeline(clip)
