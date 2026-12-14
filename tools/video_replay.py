@@ -174,6 +174,8 @@ def replay(
 ) -> Replay:
     """Play ``path`` through the engine and return every snapshot it produced."""
 
+    if not MODEL.is_file():
+        raise FileNotFoundError(f"model missing: {MODEL}; run: python tools/fetch_model.py")
     camera = FileCamera(path, loops=loops, mirror_source=mirror_source)
     result = Replay(path, camera.duration, camera.width, camera.height)
     started = time.monotonic()
@@ -219,9 +221,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--loops", type=int, default=1)
     parser.add_argument("--json", type=Path, default=None, help="write the summaries here")
     args = parser.parse_args(argv)
-    if not MODEL.is_file():
-        print(f"model missing: {MODEL}\nrun: python tools/fetch_model.py", file=sys.stderr)
-        return 2
     summaries = []
     for video in args.videos:
         summary = replay(video, _settings(args), loops=args.loops).summary()

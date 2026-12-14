@@ -4,7 +4,7 @@
 
 ![Desk Sentry 示範：一個人走進辦公室，主視窗框出他並轉為提醒；桌面角落彈出後照鏡；偽裝時只剩燈號與光球](docs/demo.webp)
 
-<sub>示範中的鏡頭畫面是 [Pexels](https://www.pexels.com/video/a-man-walking-inside-an-office-5483203/) 的素材影片（作者 cottonbro studio）。畫面上的框、標籤、狀態、燈號與光球，都是程式的偵測引擎對這段影片的實際偵測結果，沒有任何一格是預先安排的；主視窗、彈出的後照鏡、系統狀態小泡與桌面佈景都是程式實際的介面。重新產生方式見「開發」。</sub>
+<sub>示範中的鏡頭畫面是 [Pexels](https://www.pexels.com/video/a-man-walking-inside-an-office-5483203/) 的素材影片（作者 cottonbro studio）。畫面上的框、標籤、狀態與光球，是程式的偵測引擎對這段影片的實際偵測結果，燈號顏色直接取自該狀態；主視窗、彈出的後照鏡、系統狀態小泡與桌面佈景都是程式實際的介面。小泡上的時間與 CPU／記憶體數字、桌面背景，以及後照鏡滑入與邊緣閃光的轉場，是示範用的。重新產生方式見「開發」。</sub>
 
 ## 它做三件事
 
@@ -141,6 +141,14 @@ Get-FileHash .\DeskSentry-<版本>-Setup.exe -Algorithm SHA256
 
 執行新版安裝程式即可覆蓋升級，設定與加密的臉部特徵會保留。從 Windows「設定 → 應用程式 → 已安裝的應用程式」解除安裝時，預設保留 `%APPDATA%\DeskSentry`；只有在提示時明確選擇刪除，才會一併移除設定、臉部特徵、數字診斷與每日摘要。
 
+## 程式碼簽章政策（Code signing policy）
+
+**目前狀態：發佈成品尚未簽章。** 本專案正在準備申請合格憑證機構的程式碼簽章；完成之前，請依上一節用 SHA-256 核對下載的檔案。完成之後，這一節會寫明簽章的提供者與憑證持有人。
+
+- **Committers and reviewers**：[SaM-runtime](https://github.com/SaM-runtime)。`main` 受分支保護，所有變更都經過 pull request 與 CI；外部貢獻者的變更由維護者審查後才合併。
+- **Approvers**：[SaM-runtime](https://github.com/SaM-runtime)。每一次發佈都由維護者人工核准，成品只由 GitHub Actions 從 `main` 上已加 tag 的 commit 建置，流程見 [RELEASING.md](RELEASING.md)。
+- **隱私**：除非使用者或安裝、操作本程式的人明確要求，本程式不會把任何資訊傳送到其他連網的系統。唯一會主動連網的功能是預設關閉的「自動檢查更新」（只查詢版本）；你點選更新通知時，會用瀏覽器開啟該版本的下載頁。細節見[隱私承諾](#隱私承諾)。
+
 ## 常見問題
 
 ### 為什麼沒有提醒？
@@ -245,6 +253,8 @@ py -3.12 -m venv .venv
 ```
 
 不加 `--video` 時會改用繪製的場景與固定腳本，只適合測試。
+
+示範動畫無法由測試自動比對（影片不在 repository，引擎又是照實際時間執行）。改了主視窗、後照鏡、小泡或佈景的外觀之後，請記得重新產生 `docs/demo.webp`。
 
 開發與驗證方式見 [CONTRIBUTING.md](CONTRIBUTING.md)，發佈程序見 [RELEASING.md](RELEASING.md)，設計與資料流見 [DESIGN.md](DESIGN.md)，安全政策與發佈關卡見 [SECURITY.md](SECURITY.md)，各版本變更見 [CHANGELOG.md](CHANGELOG.md)。
 

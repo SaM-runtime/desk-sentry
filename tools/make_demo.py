@@ -53,6 +53,7 @@ from desk_sentry.ui.scenery import SceneryStrip  # noqa: E402
 WIDTH, HEIGHT = 1000, 620
 FPS = 10
 REAL_SCENE_SECONDS = 13.0  # of the clip, shown once per scene
+MIN_REAL_SECONDS = 3.0  # shorter than this and the later scenes would be empty
 SCENE_W, SCENE_H = 640, 360
 _LED_CAPTION = {
     Status.CLEAR: "綠燈：沒有人靠近",
@@ -565,6 +566,11 @@ def _real_disguise_scene(
 
 def build_real(video: Path) -> list[QImage]:
     snaps = real_timeline(video)
+    if len(snaps) < MIN_REAL_SECONDS * FPS:
+        raise ValueError(
+            f"{video} gives only {len(snaps) / FPS:.1f} s of picture; "
+            f"the demo needs at least {MIN_REAL_SECONDS:.0f} s"
+        )
     popup = MirrorPopup()
     popup.move(-4000, 0)
     bubble = StatusBubble(
@@ -585,7 +591,7 @@ def build_real(video: Path) -> list[QImage]:
     window.move(-4000, 800)
     window.show()
     QApplication.processEvents()
-    # Three passes over the same approach, each about eight seconds of it.
+    # Each scene shows the same approach again: the first REAL_SCENE_SECONDS of the clip.
     span = min(len(snaps), int(REAL_SCENE_SECONDS * FPS))
     first = snaps[:span]
     # The later scenes skip the first seconds, in which nobody is near yet.
